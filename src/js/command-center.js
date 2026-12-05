@@ -16,6 +16,9 @@ const TZ = 'America/Chicago';
 const MARKET_OPEN_HOUR = 9;
 const PICKUP_CUTOFF_HOUR = 12;
 const LOW_STOCK_QTY = 3; // same threshold as the Inventory tab badge
+// How long a finished save is re-applied to refreshed data: a refresh can carry a
+// snapshot taken before the save, or before the pickup-date index caught up.
+const RECENT_SAVE_MS = 15000;
 
 const svg = (paths, size = 18, width = 2) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 const ICONS = {
@@ -156,7 +159,8 @@ export function createCommandCenter({ authFetch, apiBase, showToast, openTab, on
     query: '',
     busy: new Set(),           // order ids with a save in flight
     markedPaid: new Set(),     // orders marked paid by a pickup tap, so undo can clear both
-    pendingTexted: new Map(),  // orderId -> optimistic textedAt while the save is in flight
+    handoffs: new Map(),       // orderId -> { body, pickedUpAt, doneAt } for recent pickup saves
+    pendingTexted: new Map(),  // orderId -> { textedAt, doneAt } for recent texted saves
     loading: null,
   };
 
@@ -179,10 +183,25 @@ export function createCommandCenter({ authFetch, apiBase, showToast, openTab, on
     return (data.products || []).filter(p => p.available && !p.archived);
   }
 
-  function keepPendingTexted(orders) {
-    for (const order of orders) {
-      if (!order.textedAt && state.pendingTexted.has(order.orderId)) {
-        order.textedAt = state.pendingTexted.get(order.orderId);
+  const findOrder = (orderId) => state.orders.find(o => o.orderId === orderId);
+
+  // Re-apply saves still in flight or finished in the last few seconds, so a refresh
+  // that started before them can't put an order back to waiting or untexted.
+  function reapplyRecentSaves(orders) {
+    const now = Date.now();
+    const byId = new Map(orders.map(o => [o.orderId, o]));
+    for (const [id, handoff] of state.handoffs) {
+      if (handoff.doneAt && now - handoff.doneAt > RECENT_SAVE_MS) {
+        state.handoffs.delete(id);
+      } else if (byId.has(id)) {
+        applyHandoff(byId.get(id), handoff.body, handoff.pickedUpAt);
+      }
+    }
+    for (const [id, texted] of state.pendingTexted) {
+      if (texted.doneAt && now - texted.doneAt > RECENT_SAVE_MS) {
+        state.pendingTexted.delete(id);
+      } else if (byId.has(id) && !byId.get(id).textedAt) {
+        byId.get(id).textedAt = texted.textedAt;
       }
     }
     return orders;
@@ -205,7 +224,7 @@ export function createCommandCenter({ authFetch, apiBase, showToast, openTab, on
       preorderOpen: !!info.preorderOpen,
       skipped: info.skippedThisWeek ? { date: info.skippedDate, reason: info.skipReason } : null,
     };
-    state.orders = keepPendingTexted(orders)
+    state.orders = reapplyRecentSaves(orders)
       .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'en', { sensitivity: 'base' }));
     state.following = { ymd: followingYmd, orders: followingOrders };
     state.products = products;
@@ -508,14 +527,14 @@ export function createCommandCenter({ authFetch, apiBase, showToast, openTab, on
     if (!$('panel-pickups')?.classList.contains('hidden')) renderPickups();
   }
 
-  function applyHandoff(order, body, now) {
-    order.pickedUpAt = body.pickedUp ? now : '';
+  function applyHandoff(order, body, pickedUpAt) {
+    order.pickedUpAt = body.pickedUp ? pickedUpAt : '';
     if (body.paid === true) Object.assign(order, { paid: true, paymentStatus: 'PAID', paymentMethod: 'MANUAL' });
     if (body.paid === false) Object.assign(order, { paid: false, paymentStatus: 'UNPAID', paymentMethod: '' });
   }
 
   async function togglePickup(orderId) {
-    const order = state.orders.find(o => o.orderId === orderId);
+    const order = findOrder(orderId);
     if (!order || state.busy.has(orderId)) return;
 
     const pickingUp = !order.pickedUpAt;
@@ -528,7 +547,9 @@ export function createCommandCenter({ authFetch, apiBase, showToast, openTab, on
     const before = {
       pickedUpAt: order.pickedUpAt, paid: order.paid, paymentStatus: order.paymentStatus, paymentMethod: order.paymentMethod,
     };
-    applyHandoff(order, body, new Date().toISOString());
+    const handoff = { body, pickedUpAt: pickingUp ? new Date().toISOString() : '', doneAt: 0 };
+    state.handoffs.set(orderId, handoff);
+    applyHandoff(order, body, handoff.pickedUpAt);
     state.busy.add(orderId);
     renderPickups();
 
@@ -539,7 +560,10 @@ export function createCommandCenter({ authFetch, apiBase, showToast, openTab, on
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.message || 'Could not save the pickup.');
-      order.pickedUpAt = data.pickedUpAt || '';
+      handoff.pickedUpAt = data.pickedUpAt || '';
+      handoff.doneAt = Date.now();
+      // A refresh may have swapped in new order objects while this was saving.
+      [order, findOrder(orderId)].forEach(o => o && applyHandoff(o, body, handoff.pickedUpAt));
       if (body.paid === true) state.markedPaid.add(orderId);
       if (body.paid === false) state.markedPaid.delete(orderId);
       onOrdersChanged();
@@ -548,7 +572,8 @@ export function createCommandCenter({ authFetch, apiBase, showToast, openTab, on
         ? `${first} picked up${body.paid ? ` · ${money(order.totalCents)} marked paid` : ''}`
         : `${first} is back on the waiting list`);
     } catch (e) {
-      Object.assign(order, before);
+      state.handoffs.delete(orderId);
+      [order, findOrder(orderId)].forEach(o => o && Object.assign(o, before));
       showToast(e.message || 'Could not save the pickup.', 'error', 4000);
     } finally {
       state.busy.delete(orderId);
@@ -559,11 +584,11 @@ export function createCommandCenter({ authFetch, apiBase, showToast, openTab, on
   // Tapping Text opens Messages. A first text is the order confirmation, so record it;
   // a reminder to someone already texted changes nothing.
   function markTexted(orderId) {
-    const order = state.orders.find(o => o.orderId === orderId);
+    const order = findOrder(orderId);
     if (!order || order.textedAt) return;
-    const textedAt = new Date().toISOString();
-    order.textedAt = textedAt;
-    state.pendingTexted.set(orderId, textedAt);
+    const pending = { textedAt: new Date().toISOString(), doneAt: 0 };
+    order.textedAt = pending.textedAt;
+    state.pendingTexted.set(orderId, pending);
 
     authFetch(`${apiBase}/api/admin/orders/${encodeURIComponent(orderId)}/texted`, {
       method: 'POST',
@@ -575,16 +600,15 @@ export function createCommandCenter({ authFetch, apiBase, showToast, openTab, on
           const data = await res.json().catch(() => ({}));
           throw new Error(data.message || 'Could not mark the order as texted.');
         }
+        pending.doneAt = Date.now();
         onOrdersChanged();
       })
       .catch((e) => {
-        order.textedAt = '';
+        state.pendingTexted.delete(orderId);
+        [order, findOrder(orderId)].forEach((o) => { if (o) o.textedAt = ''; });
         showToast(e.message || 'Could not mark the order as texted.', 'error', 4000);
       })
-      .finally(() => {
-        state.pendingTexted.delete(orderId);
-        renderActive();
-      });
+      .finally(() => renderActive());
 
     // Re-render after Messages opens, so the link isn't replaced mid-tap.
     setTimeout(renderActive, 400);
