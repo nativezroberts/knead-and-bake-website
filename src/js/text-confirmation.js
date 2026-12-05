@@ -50,6 +50,21 @@ export function buildConfirmationText(order, { paid = false } = {}) {
   ].join(' ');
 }
 
+/**
+ * Pickup-day nudge for a customer who was already confirmed but hasn't picked up yet.
+ * Used by the Pickups tab; Allyson sees it in Messages before sending.
+ * @param {object} order  { name, pickupDate }
+ */
+export function buildPickupReminderText(order) {
+  const first = getFirstName(order.name);
+  const greeting = first ? `Hi ${first}!` : 'Hi there!';
+  return [
+    `${greeting} It's Allyson from Knead & Bake 🍞`,
+    `Just a reminder that your order is waiting for you at our ${MARKET_NAME} booth on ${formatShortPickupDate(order.pickupDate)}.`,
+    'Pickup is until noon. If plans changed, just reply here!',
+  ].join(' ');
+}
+
 // "(512) 555-1234" -> "+15125551234"; returns '' if it can't be a phone number.
 export function normalizeUsPhone(phone) {
   const digits = String(phone || '').replace(/\D/g, '');

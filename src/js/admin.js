@@ -1,10 +1,11 @@
 /**
- * Admin Page - login, skip date management, announcement management, news post management,
- * product inventory, and weekly preorder summaries.
+ * Admin Page - login, Command Center (Today + Pickups), skip date management, announcement
+ * management, news post management, product inventory, and weekly preorder summaries.
  */
 
 import { renderMarkdown } from './markdown.js';
 import { buildConfirmationText, buildSmsHref, getFirstName } from './text-confirmation.js';
+import { createCommandCenter } from './command-center.js';
 
 const API_BASE = window.__API_BASE || '';
 const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024;
@@ -22,8 +23,10 @@ let preordersReady = false;
 let preorderSummaryCache = null;
 
 // -- Tabs --
-const TAB_KEYS = ['skipDates', 'announcements', 'news', 'inventory', 'preorders', 'specialMarkets'];
+const TAB_KEYS = ['today', 'pickups', 'skipDates', 'announcements', 'news', 'inventory', 'preorders', 'specialMarkets'];
 const TAB_STORAGE_KEY = 'admin_active_tab';
+// Command Center tabs reload on every visit so market-day numbers stay current.
+const LIVE_TABS = new Set(['today', 'pickups']);
 const loadedTabs = new Set();
 let isDirty = false;
 
@@ -77,7 +80,7 @@ function activateTab(key, pushState = true) {
   }
   localStorage.setItem(TAB_STORAGE_KEY, key);
 
-  if (!loadedTabs.has(key)) {
+  if (!loadedTabs.has(key) || LIVE_TABS.has(key)) {
     loadedTabs.add(key);
     loadTabData(key);
   }
@@ -85,6 +88,8 @@ function activateTab(key, pushState = true) {
 
 function loadTabData(key) {
   switch (key) {
+    case 'today': commandCenter.loadToday(); break;
+    case 'pickups': commandCenter.loadPickups(); break;
     case 'skipDates': loadSkipDates(); break;
     case 'announcements': loadAnnouncements(); break;
     case 'news': loadNewsPosts(); break;
@@ -145,6 +150,15 @@ function initTabs() {
     if (isDirty) { e.preventDefault(); }
   });
 }
+
+const commandCenter = createCommandCenter({
+  authFetch,
+  apiBase: API_BASE,
+  showToast,
+  openTab: (key) => activateTab(key),
+  // A pickup or text saved from the Command Center makes the Preorders tab stale.
+  onOrdersChanged: () => loadedTabs.delete('preorders'),
+});
 
 // -- Toast --
 function showToast(msg, type = 'success', duration = 2500) {
@@ -1664,6 +1678,7 @@ export function initAdmin() {
   // Inventory reset button
   $('reset-inventory-btn').addEventListener('click', resetInventory);
 
+  commandCenter.init();
   initSpecialMarketsTab();
   initProductCatalog();
 

@@ -918,6 +918,7 @@ function buildPreorderSummary(orders, weekStart, weekEnd) {
         pickupWindow: sanitize(order.pickupWindow || '', 100),
         pickupLocation: sanitize(order.pickupLocation || '', 200),
         textedAt: sanitize(order.textedAt || '', 40),
+        pickedUpAt: sanitize(order.pickedUpAt || '', 40),
         items,
         totalQty,
         totalCents,
@@ -1304,6 +1305,77 @@ async function setOrderTexted(orderId, body = {}) {
   return response(200, { message: texted ? 'Marked as texted.' : 'Texted mark cleared.', orderId, textedAt });
 }
 
+// ── Market Handoff (Pickups tab) ──
+// Builds one UpdateItem that sets or clears pickedUpAt and, when body.paid is a boolean,
+// updates payment the same way togglePaymentStatus does.
+function buildHandoffUpdate(body = {}, now = new Date().toISOString()) {
+  const pickedUp = body.pickedUp === true;
+  const sets = [];
+  const removes = [];
+  const values = {};
+
+  if (pickedUp) {
+    sets.push('pickedUpAt = :now');
+    values[':now'] = now;
+  } else {
+    removes.push('pickedUpAt');
+  }
+
+  if (typeof body.paid === 'boolean') {
+    if (body.paid) {
+      sets.push('paid = :paid', 'paidAt = :now', 'paymentStatus = :ps', 'paymentMethod = :pm');
+      Object.assign(values, { ':paid': true, ':now': now, ':ps': 'PAID', ':pm': 'MANUAL' });
+    } else {
+      sets.push('paid = :paid', 'paymentStatus = :ps');
+      removes.push('paidAt', 'paymentMethod');
+      Object.assign(values, { ':paid': false, ':ps': 'UNPAID' });
+    }
+  }
+
+  const updateExpression = [
+    sets.length ? `SET ${sets.join(', ')}` : '',
+    removes.length ? `REMOVE ${removes.join(', ')}` : '',
+  ].filter(Boolean).join(' ');
+
+  return { updateExpression, values, pickedUpAt: pickedUp ? now : '' };
+}
+
+async function updateOrderHandoff(orderId, body = {}) {
+  if (!ORDERS_TABLE) {
+    return response(500, { message: 'Orders table is not configured.' });
+  }
+  if (!orderId || typeof orderId !== 'string') {
+    return response(400, { message: 'A valid orderId is required.' });
+  }
+
+  const { updateExpression, values, pickedUpAt } = buildHandoffUpdate(body);
+  const paidChange = typeof body.paid === 'boolean' ? { paid: body.paid } : {};
+
+  try {
+    await ddb.send(new UpdateCommand({
+      TableName: ORDERS_TABLE,
+      Key: { orderId },
+      UpdateExpression: updateExpression,
+      ...(Object.keys(values).length ? { ExpressionAttributeValues: values } : {}),
+      ConditionExpression: 'attribute_exists(orderId)',
+    }));
+  } catch (err) {
+    if (err.name === 'ConditionalCheckFailedException') {
+      return response(404, { message: 'Order not found.' });
+    }
+    console.error('Failed to update pickup status:', err);
+    return response(500, { message: 'Failed to update pickup status.' });
+  }
+
+  await writeAuditLog('UPDATE', 'ORDER', orderId, { pickedUpAt: pickedUpAt || null, ...paidChange });
+  return response(200, {
+    message: pickedUpAt ? 'Marked as picked up.' : 'Pickup cleared.',
+    orderId,
+    pickedUpAt,
+    ...paidChange,
+  });
+}
+
 // ── Reject / Cancel Order ──
 async function rejectOrder(orderId, body = {}) {
   if (!ORDERS_TABLE) {
@@ -1529,10 +1601,12 @@ export async function handler(event) {
     if (method === 'DELETE') return deleteSpecialMarket(id, { response, writeAuditLog });
   }
 
-  // Toggle payment status
+  // Toggle payment status. Market-mode pickups (body.pickedUp) ride on this route too,
+  // so the Pickups tab needs no new API route or IAM permission.
   if (path.startsWith('/api/admin/orders/') && path.endsWith('/pay') && method === 'POST') {
     const segments = path.split('/');
     const orderId = decodeURIComponent(segments[segments.length - 2]);
+    if (typeof body?.pickedUp === 'boolean') return updateOrderHandoff(orderId, body);
     return togglePaymentStatus(orderId, body);
   }
 
