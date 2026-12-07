@@ -861,6 +861,8 @@ async function scanOrdersCreated(fromYmd, toYmd) {
   return orders;
 }
 
+const SALES_SCAN_FIELDS = ['orderId', 'pickupDate', 'status', 'orderType', 'paymentStatus', 'squarePaymentId', 'phone', 'email', 'items', 'totalCents', 'pickedUpAt', 'paidAt'];
+
 // For the Sales tab: orders picked up between two dates (YYYY-MM-DD, inclusive), plus any
 // order paid online whatever its pickup date, so its Square payment is never taken for a walk-up.
 async function scanOrdersByPickup(fromYmd, toYmd) {
@@ -872,9 +874,10 @@ async function scanOrdersByPickup(fromYmd, toYmd) {
   do {
     const result = await ddb.send(new ScanCommand({
       TableName: ORDERS_TABLE,
-      FilterExpression: 'pickupDate BETWEEN :from AND :to OR attribute_exists(squarePaymentId)',
-      ProjectionExpression: 'orderId, pickupDate, #status, orderType, paymentStatus, squarePaymentId, phone, email, items, totalCents, pickedUpAt, paidAt',
-      ExpressionAttributeNames: { '#status': 'status' },
+      FilterExpression: '#pickupDate BETWEEN :from AND :to OR attribute_exists(#squarePaymentId)',
+      // Every name aliased: ITEMS and STATUS are DynamoDB reserved words.
+      ProjectionExpression: SALES_SCAN_FIELDS.map(f => `#${f}`).join(', '),
+      ExpressionAttributeNames: Object.fromEntries(SALES_SCAN_FIELDS.map(f => [`#${f}`, f])),
       ExpressionAttributeValues: { ':from': fromYmd, ':to': toYmd },
       ExclusiveStartKey: lastEvaluatedKey,
     }));
