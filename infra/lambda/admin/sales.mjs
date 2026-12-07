@@ -213,11 +213,12 @@ export function mergeSales({ preorders, squareOrders, catalogNames = [], fromYmd
   const handoffBySignature = new Map();
   for (const o of active) {
     if (o.squarePaymentId && o.squarePaymentId !== 'unknown') continue;
-    const at = Date.parse(o.pickedUpAt || o.paidAt || '');
-    if (!Number.isFinite(at)) continue;
+    // Either moment can sit next to the POS sale: paid first and picked up later, or the reverse.
+    const times = [o.paidAt, o.pickedUpAt].map(t => Date.parse(t || '')).filter(Number.isFinite);
+    if (!times.length) continue;
     const sig = `${o.pickupDate}#${itemsSignature(o.items)}`;
     if (!handoffBySignature.has(sig)) handoffBySignature.set(sig, []);
-    handoffBySignature.get(sig).push({ order: o, at });
+    handoffBySignature.get(sig).push({ order: o, times });
   }
 
   const rows = new Map(); // date|channel|product -> row
@@ -245,9 +246,13 @@ export function mergeSales({ preorders, squareOrders, catalogNames = [], fromYmd
     const closedAt = Date.parse(so.closed_at || so.created_at || '');
     const candidates = handoffBySignature.get(`${date}#${itemsSignature(items)}`) || [];
     let best = -1;
+    let bestGap = Infinity;
     candidates.forEach((c, i) => {
-      const gap = Math.abs(c.at - closedAt);
-      if (gap <= HANDOFF_MATCH_MS && !paidBy.has(c.order.orderId) && (best < 0 || gap < Math.abs(candidates[best].at - closedAt))) best = i;
+      const gap = Math.min(...c.times.map(t => Math.abs(t - closedAt)));
+      if (gap <= HANDOFF_MATCH_MS && gap < bestGap && !paidBy.has(c.order.orderId)) {
+        best = i;
+        bestGap = gap;
+      }
     });
     if (best >= 0) {
       paidBy.set(candidates[best].order.orderId, 'card at pickup');

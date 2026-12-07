@@ -6,6 +6,7 @@
 const COTTAGE_LIMIT_KEY = 'kb.sales.cottageLimit';
 const DEFAULT_COTTAGE_LIMIT = 150000; // Texas, SB 541 (Sep 1, 2025); DSHS adjusts it for inflation
 const ALL_TIME_FROM = '2023-01-01';
+const REUSE_MS = 5 * 60 * 1000; // a range switch reuses loaded data this long; a tab revisit always refetches
 const CHANNELS = [
   { key: 'preorder', label: 'Preorders', cls: 'sl-pre' },
   { key: 'walkup', label: 'Walk-up (Square)', cls: 'sl-walk' },
@@ -256,7 +257,7 @@ export function createSalesView({ authFetch, apiBase }) {
     return { from, to: today };
   }
 
-  async function load({ refresh = false } = {}) {
+  async function load({ refresh = false, rangeChange = false } = {}) {
     const mine = ++latest;
     const status = $('sl-status');
     const error = $('sl-error');
@@ -267,7 +268,8 @@ export function createSalesView({ authFetch, apiBase }) {
     const w = fetchWindow();
     try {
       // Reuse what is already loaded when it covers the window.
-      if (!refresh && state.data?.connected && state.fetched && state.fetched.from <= w.from && state.fetched.to >= w.to) {
+      if (rangeChange && state.data?.connected && state.fetched && state.fetched.from <= w.from && state.fetched.to >= w.to
+        && Date.now() - state.fetched.at < REUSE_MS) {
         render();
         return;
       }
@@ -285,7 +287,7 @@ export function createSalesView({ authFetch, apiBase }) {
         throw new Error(data.message || 'Could not load sales.');
       } else {
         state.data = data;
-        state.fetched = data.connected ? w : null;
+        state.fetched = data.connected ? { ...w, at: Date.now() } : null;
       }
       render();
     } catch (e) {
@@ -304,7 +306,7 @@ export function createSalesView({ authFetch, apiBase }) {
       const range = e.target.closest('[data-sl-range]');
       if (range && range.dataset.slRange !== state.range) {
         state.range = range.dataset.slRange;
-        load();
+        load({ rangeChange: true });
         return;
       }
       if (e.target.closest('[data-sl-refresh]')) {
