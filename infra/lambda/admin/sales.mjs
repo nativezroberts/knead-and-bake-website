@@ -273,15 +273,28 @@ export function mergeSales({ preorders, squareOrders, catalogNames = [], fromYmd
     }
     const totalCents = orderNetCents(so);
     const lines = so.line_items || [];
-    const lineSum = lines.reduce((n, li) => n + money(li.total_money), 0);
-    for (const li of lines) {
-      const name = display(li.name || li.variation_name || 'Custom amount');
-      if (!nameByKey.has(productKey(li.name))) unmatched.set(name, (unmatched.get(name) || 0) + 1);
-      // Spread refunds over the lines in proportion to their totals.
-      const share = lineSum ? money(li.total_money) / lineSum : 0;
-      add(date, 'walkup', name, Math.round(Number(li.quantity) || 0), Math.round(totalCents * share));
+    const returns = (so.returns || []).flatMap(r => r.return_line_items || []);
+    const note = (name) => { if (!nameByKey.has(productKey(name))) unmatched.set(display(name), (unmatched.get(display(name)) || 0) + 1); };
+    if (returns.length) {
+      // Exchange: what was bought counts up, what was returned counts down, line by line.
+      for (const li of lines) {
+        note(li.name);
+        add(date, 'walkup', display(li.name || li.variation_name || 'Custom amount'), Math.round(Number(li.quantity) || 0), money(li.total_money));
+      }
+      for (const rl of returns) {
+        note(rl.name);
+        add(date, 'walkup', display(rl.name || rl.variation_name || 'Custom amount'), -Math.round(Number(rl.quantity) || 0), -money(rl.total_money));
+      }
+    } else {
+      const lineSum = lines.reduce((n, li) => n + money(li.total_money), 0);
+      for (const li of lines) {
+        note(li.name);
+        // Spread refunds over the lines in proportion to their totals.
+        const share = lineSum ? money(li.total_money) / lineSum : 0;
+        add(date, 'walkup', display(li.name || li.variation_name || 'Custom amount'), Math.round(Number(li.quantity) || 0), Math.round(totalCents * share));
+      }
+      if (!lines.length) add(date, 'walkup', 'Custom amount', 0, totalCents);
     }
-    if (!lines.length) add(date, 'walkup', 'Custom amount', 0, totalCents);
     orders.push({ date, channel: 'walkup', cents: totalCents });
   }
 
