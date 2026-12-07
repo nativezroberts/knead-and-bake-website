@@ -23,6 +23,7 @@ import { createProduct, updateProduct, toProductResponse } from './products.mjs'
 import { buildContactButtonsHtml, buildContactLinksText } from './confirmation-text.mjs';
 import { buildSocialPromptEmail } from './social-prompt.mjs';
 import { getAnalytics } from './analytics.mjs';
+import { getSales } from './sales.mjs';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const s3 = new S3Client({});
@@ -860,6 +861,33 @@ async function scanOrdersCreated(fromYmd, toYmd) {
   return orders;
 }
 
+// Orders picked up between two dates (YYYY-MM-DD, inclusive), for the Sales tab.
+async function scanOrdersByPickup(fromYmd, toYmd) {
+  if (!ORDERS_TABLE) {
+    throw new Error('Orders table is not configured.');
+  }
+  const orders = [];
+  let lastEvaluatedKey;
+  do {
+    const result = await ddb.send(new ScanCommand({
+      TableName: ORDERS_TABLE,
+      FilterExpression: 'pickupDate BETWEEN :from AND :to',
+      ProjectionExpression: 'orderId, pickupDate, #status, orderType, squarePaymentId, phone, email, items, totalCents, pickedUpAt, paidAt',
+      ExpressionAttributeNames: { '#status': 'status' },
+      ExpressionAttributeValues: { ':from': fromYmd, ':to': toYmd },
+      ExclusiveStartKey: lastEvaluatedKey,
+    }));
+    orders.push(...(result.Items || []));
+    lastEvaluatedKey = result.LastEvaluatedKey;
+  } while (lastEvaluatedKey);
+  return orders;
+}
+
+async function listCatalogNames() {
+  const items = await queryByType('PRODUCT_INVENTORY');
+  return items.map(i => i.name).filter(Boolean);
+}
+
 async function queryOrdersByPickupDate(pickupDate) {
   if (!ORDERS_TABLE) {
     throw new Error('Orders table is not configured.');
@@ -1649,6 +1677,11 @@ export async function handler(event) {
   }
 
   // Preorder summary
+  // Preorders + Square sales for the Sales tab
+  if (path === '/api/admin/sales' && method === 'GET') {
+    return getSales(event.queryStringParameters || {}, { response, scanOrdersByPickup, listCatalogNames });
+  }
+
   // Google Analytics for the Traffic tab
   if (path === '/api/admin/analytics' && method === 'GET') {
     return getAnalytics(event.queryStringParameters || {}, { response, scanOrdersCreated });

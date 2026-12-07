@@ -159,7 +159,8 @@ export class ApiStack extends cdk.Stack {
       handler: 'index.handler',
       code: lambda.Code.fromAsset(path.join(__dirname, '..', 'lambda', 'admin')),
       memorySize: 256,
-      timeout: cdk.Duration.seconds(10),
+      // Room for the Sales tab's Square history (fetched a month at a time); API Gateway allows 30 s.
+      timeout: cdk.Duration.seconds(20),
       environment: {
         CONFIG_TABLE: configTable.tableName,
         ORDERS_TABLE: ordersTable.tableName,
@@ -171,6 +172,9 @@ export class ApiStack extends cdk.Stack {
         SITE_UPLOAD_PREFIX: 'news-images',
         GA4_PROPERTY_ID: '524877277',
         GA4_KEY_PARAM: '/knead-bake/ga4-service-account',
+        SQUARE_TOKEN_PARAM: '/knead-bake/square-access-token',
+        SQUARE_ENV_PARAM: '/knead-bake/square-environment',
+        SQUARE_LOCATION_PARAM: '/knead-bake/square-location-id',
       },
       logRetention: logs.RetentionDays.ONE_MONTH,
     });
@@ -198,6 +202,14 @@ export class ApiStack extends cdk.Stack {
       resources: [
         `arn:aws:ssm:${this.region}:${this.account}:parameter/knead-bake/ga4-service-account`,
       ],
+    }));
+
+    // Square token, environment and location for the Sales tab (read-only use: order search)
+    adminFn.addToRolePolicy(new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ['ssm:GetParameter'],
+      resources: ['square-access-token', 'square-environment', 'square-location-id']
+        .map(name => `arn:aws:ssm:${this.region}:${this.account}:parameter/knead-bake/${name}`),
     }));
 
     // ── Payments Lambda (Square Web Payments) ──
@@ -448,6 +460,14 @@ export class ApiStack extends cdk.Stack {
 
     httpApi.addRoutes({
       path: '/api/admin/special-markets/{id}/orders',
+      methods: [apigwv2.HttpMethod.GET],
+      integration: adminIntegration,
+      authorizer: jwtAuthorizer,
+    });
+
+    // Preorders + Square sales for the admin Sales tab (protected by JWT authorizer)
+    httpApi.addRoutes({
+      path: '/api/admin/sales',
       methods: [apigwv2.HttpMethod.GET],
       integration: adminIntegration,
       authorizer: jwtAuthorizer,

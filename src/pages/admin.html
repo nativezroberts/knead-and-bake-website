@@ -422,6 +422,30 @@
     .bk-formula__fields label { display: grid; gap: 4px; font-size: var(--text-xs); font-weight: 700; color: var(--text-secondary); }
     .bk-formula__fields input { min-height: 44px; padding: 0 10px; border: 1px solid var(--color-gray-300); border-radius: 10px; font: inherit; font-size: var(--text-base); }
 
+    /* Sales tab (src/js/sales.js) */
+    .sl-chart-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2); }
+    .admin-section .sl-chart-head h3 { margin: 0; font-family: var(--font-heading); font-size: var(--text-lg); }
+    .sl-legend { display: flex; flex-wrap: wrap; gap: var(--space-3); font-size: var(--text-xs); font-weight: var(--weight-semibold); color: var(--text-secondary); }
+    .sl-legend i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 3px; vertical-align: -1px; }
+    .sl-pre { background: var(--color-sage); }
+    .sl-walk { background: var(--color-wheat); }
+    .sl-special { background: #8A5D08; }
+    .sl-chart { display: flex; gap: 8px; }
+    .sl-axis { display: flex; flex-direction: column; justify-content: space-between; height: 200px; margin-top: -6px; margin-bottom: 18px; font-size: 10px; font-weight: 600; color: var(--text-secondary); text-align: right; }
+    .sl-plot { flex: 1; min-width: 0; }
+    .sl-bars { display: flex; align-items: flex-end; gap: 4px; height: 200px; border-bottom: 1.5px solid var(--text-secondary); background: linear-gradient(to bottom, var(--color-oat) 1px, transparent 1px) 0 0 / 100% 50px; }
+    .sl-bar { flex: 1; max-width: 40px; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; }
+    .sl-bar span:first-child { border-radius: 3px 3px 0 0; }
+    .sl-xlabels { display: flex; gap: 4px; padding-top: 4px; }
+    .sl-xlabels span { flex: 1; max-width: 40px; font-size: 10px; font-weight: 600; color: var(--text-secondary); white-space: nowrap; overflow: visible; }
+    .sl-limit__num { font-family: var(--font-heading); font-size: 2rem; color: var(--color-sage); }
+    .sl-limit__bar { position: relative; height: 14px; border-radius: 7px; background: var(--color-oat); overflow: hidden; }
+    .sl-limit__bar span { display: block; height: 100%; background: var(--color-sage); }
+    .sl-limit__bar i { position: absolute; top: 0; bottom: 0; width: 2px; background: #8A5D08; }
+    .sl-limit__bar i.sl-limit__red { background: var(--color-alert); }
+    .sl-limit__foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-2); font-size: var(--text-sm); }
+    .sl-link { padding: 0; border: none; background: none; color: var(--color-sage); font: inherit; font-weight: 700; text-decoration: underline; cursor: pointer; }
+
     /* Traffic tab (src/js/traffic.js) */
     .tr-note { margin: 0 0 var(--space-3); font-size: var(--text-xs); font-weight: var(--weight-semibold); line-height: 1.4; color: var(--text-secondary); }
     .tr-live { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--color-success); vertical-align: 1px; }
@@ -520,7 +544,7 @@
     <section class="page-header">
       <div class="container">
         <h1 class="page-header__title">Admin Dashboard</h1>
-        <p class="page-header__desc">Today's market at a glance, pickups, the bake list, site traffic, skip dates, announcements, news posts, product inventory, and weekly preorder summaries.</p>
+        <p class="page-header__desc">Today's market at a glance, pickups, the bake list, sales, site traffic, skip dates, announcements, news posts, product inventory, and weekly preorder summaries.</p>
       </div>
     </section>
 
@@ -556,6 +580,7 @@
               <option value="today">Today</option>
               <option value="pickups">Pickups</option>
               <option value="bake">Bake list</option>
+              <option value="sales">Sales</option>
               <option value="traffic">Traffic</option>
               <option value="skipDates">Skip Dates</option>
               <option value="announcements">Announcements</option>
@@ -570,6 +595,7 @@
             <button role="tab" id="tab-today" aria-controls="panel-today" aria-selected="true" tabindex="0">Today</button>
             <button role="tab" id="tab-pickups" aria-controls="panel-pickups" aria-selected="false" tabindex="-1">Pickups</button>
             <button role="tab" id="tab-bake" aria-controls="panel-bake" aria-selected="false" tabindex="-1">Bake list</button>
+            <button role="tab" id="tab-sales" aria-controls="panel-sales" aria-selected="false" tabindex="-1">Sales</button>
             <button role="tab" id="tab-traffic" aria-controls="panel-traffic" aria-selected="false" tabindex="-1">Traffic</button>
             <button role="tab" id="tab-skipDates" aria-controls="panel-skipDates" aria-selected="false" tabindex="-1">Skip Dates</button>
             <button role="tab" id="tab-announcements" aria-controls="panel-announcements" aria-selected="false" tabindex="-1">Announcements</button>
@@ -627,6 +653,27 @@
             <div id="bk-body" class="bk-body"></div>
           </div>
           </div><!-- /panel-bake -->
+
+          <!-- Command Center: Sales & products (preorders + Square) -->
+          <div role="tabpanel" id="panel-sales" aria-labelledby="tab-sales" class="hidden">
+          <div class="admin-section cc">
+            <div class="cc-head">
+              <div>
+                <h2 class="cc-title">Sales &amp; products</h2>
+                <p id="sl-sub" class="cc-sub">Preorders and Square</p>
+              </div>
+              <button type="button" class="btn btn--outline btn--sm" data-sl-refresh>Refresh</button>
+            </div>
+            <div class="cc-chips" role="group" aria-label="Date range">
+              <button type="button" class="cc-chip" data-sl-range="12w" aria-pressed="true">12 weeks</button>
+              <button type="button" class="cc-chip" data-sl-range="ytd" aria-pressed="false">Year to date</button>
+              <button type="button" class="cc-chip" data-sl-range="all" aria-pressed="false">All</button>
+            </div>
+            <p id="sl-status" class="cc-status" role="status">Loading sales&hellip;</p>
+            <div id="sl-error" class="form-error hidden" role="alert"></div>
+            <div id="sl-body"></div>
+          </div>
+          </div><!-- /panel-sales -->
 
           <!-- Command Center: Traffic (Google Analytics) -->
           <div role="tabpanel" id="panel-traffic" aria-labelledby="tab-traffic" class="hidden">
