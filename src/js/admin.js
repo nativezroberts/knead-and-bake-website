@@ -8,6 +8,7 @@ import { buildConfirmationText, buildSmsHref, getFirstName } from './text-confir
 import { createCommandCenter } from './command-center.js';
 import { createTrafficView } from './traffic.js';
 import { createBakeListView } from './bake-list.js';
+import { createSalesView } from './sales.js';
 
 const API_BASE = window.__API_BASE || '';
 const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024;
@@ -25,10 +26,10 @@ let preordersReady = false;
 let preorderSummaryCache = null;
 
 // -- Tabs --
-const TAB_KEYS = ['today', 'pickups', 'bake', 'traffic', 'skipDates', 'announcements', 'news', 'inventory', 'preorders', 'specialMarkets'];
+const TAB_KEYS = ['today', 'pickups', 'bake', 'sales', 'traffic', 'skipDates', 'announcements', 'news', 'inventory', 'preorders', 'specialMarkets'];
 const TAB_STORAGE_KEY = 'admin_active_tab';
 // Command Center tabs reload on every visit so market-day numbers stay current.
-const LIVE_TABS = new Set(['today', 'pickups', 'bake', 'traffic']);
+const LIVE_TABS = new Set(['today', 'pickups', 'bake', 'sales', 'traffic']);
 const loadedTabs = new Set();
 let isDirty = false;
 
@@ -93,6 +94,7 @@ function loadTabData(key) {
     case 'today': commandCenter.loadToday(); break;
     case 'pickups': commandCenter.loadPickups(); break;
     case 'bake': bakeListView.load(); break;
+    case 'sales': salesView.load(); break;
     case 'traffic': trafficView.load(); break;
     case 'skipDates': loadSkipDates(); break;
     case 'announcements': loadAnnouncements(); break;
@@ -165,6 +167,7 @@ const commandCenter = createCommandCenter({
 });
 const trafficView = createTrafficView({ authFetch, apiBase: API_BASE });
 const bakeListView = createBakeListView({ authFetch, apiBase: API_BASE });
+const salesView = createSalesView({ authFetch, apiBase: API_BASE });
 
 // -- Toast --
 function showToast(msg, type = 'success', duration = 2500) {
@@ -1687,6 +1690,7 @@ export function initAdmin() {
   commandCenter.init();
   trafficView.init();
   bakeListView.init();
+  salesView.init();
   initSpecialMarketsTab();
   initProductCatalog();
 

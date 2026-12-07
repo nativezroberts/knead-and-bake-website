@@ -23,6 +23,7 @@ import { createProduct, updateProduct, toProductResponse } from './products.mjs'
 import { buildContactButtonsHtml, buildContactLinksText } from './confirmation-text.mjs';
 import { buildSocialPromptEmail } from './social-prompt.mjs';
 import { getAnalytics } from './analytics.mjs';
+import { getSales } from './sales.mjs';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const s3 = new S3Client({});
@@ -860,6 +861,38 @@ async function scanOrdersCreated(fromYmd, toYmd) {
   return orders;
 }
 
+const SALES_SCAN_FIELDS = ['orderId', 'pickupDate', 'status', 'orderType', 'paymentStatus', 'squarePaymentId', 'phone', 'email', 'items', 'totalCents', 'pickedUpAt', 'paidAt'];
+
+// For the Sales tab: orders picked up between two dates (YYYY-MM-DD, inclusive), plus any
+// order paid online or handed over, whatever its pickup date, so its Square payment is
+// never taken for a walk-up.
+async function scanOrdersByPickup(fromYmd, toYmd) {
+  if (!ORDERS_TABLE) {
+    throw new Error('Orders table is not configured.');
+  }
+  const orders = [];
+  let lastEvaluatedKey;
+  do {
+    const result = await ddb.send(new ScanCommand({
+      TableName: ORDERS_TABLE,
+      FilterExpression: '#pickupDate BETWEEN :from AND :to OR attribute_exists(#squarePaymentId) OR attribute_exists(#paidAt) OR attribute_exists(#pickedUpAt)',
+      // Every name aliased: ITEMS and STATUS are DynamoDB reserved words.
+      ProjectionExpression: SALES_SCAN_FIELDS.map(f => `#${f}`).join(', '),
+      ExpressionAttributeNames: Object.fromEntries(SALES_SCAN_FIELDS.map(f => [`#${f}`, f])),
+      ExpressionAttributeValues: { ':from': fromYmd, ':to': toYmd },
+      ExclusiveStartKey: lastEvaluatedKey,
+    }));
+    orders.push(...(result.Items || []));
+    lastEvaluatedKey = result.LastEvaluatedKey;
+  } while (lastEvaluatedKey);
+  return orders;
+}
+
+async function listCatalogNames() {
+  const items = await queryByType('PRODUCT_INVENTORY');
+  return items.map(i => i.name).filter(Boolean);
+}
+
 async function queryOrdersByPickupDate(pickupDate) {
   if (!ORDERS_TABLE) {
     throw new Error('Orders table is not configured.');
@@ -1649,6 +1682,11 @@ export async function handler(event) {
   }
 
   // Preorder summary
+  // Preorders + Square sales for the Sales tab
+  if (path === '/api/admin/sales' && method === 'GET') {
+    return getSales(event.queryStringParameters || {}, { response, scanOrdersByPickup, listCatalogNames });
+  }
+
   // Google Analytics for the Traffic tab
   if (path === '/api/admin/analytics' && method === 'GET') {
     return getAnalytics(event.queryStringParameters || {}, { response, scanOrdersCreated });
