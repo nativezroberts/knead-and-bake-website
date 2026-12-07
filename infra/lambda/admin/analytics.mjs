@@ -132,10 +132,11 @@ function rowsOf(report) {
 export function sourceLabel(source) {
   const s = String(source || '').toLowerCase();
   if (!s || s === '(direct)' || s === '(not set)') return 'Direct';
-  if (s.includes('instagram')) return 'Instagram';
+  if (s.includes('instagram') || s === 'ig') return 'Instagram';
   if (s.includes('facebook') || s === 'fb' || s.endsWith('fb.com')) return 'Facebook';
   if (s.includes('google')) return 'Google';
   if (s.includes('bing') || s.includes('yahoo') || s.includes('duckduckgo')) return 'Other search';
+  if (s === 'newsletter') return 'Email newsletter';
   if (s.includes('tiktok')) return 'TikTok';
   if (s.includes('nextdoor')) return 'Nextdoor';
   if (s.includes('chatgpt') || s.includes('openai')) return 'ChatGPT';
@@ -146,12 +147,19 @@ export function groupSources(rows, top = 6) {
   const totals = new Map();
   for (const { dims, values } of rows) {
     const label = sourceLabel(dims[0]);
-    totals.set(label, (totals.get(label) || 0) + values[0]);
+    const entry = totals.get(label) || { name: label, sessions: 0, engaged: 0 };
+    entry.sessions += values[0];
+    entry.engaged += values[1] || 0;
+    totals.set(label, entry);
   }
-  const sorted = [...totals].map(([name, sessions]) => ({ name, sessions })).sort((a, b) => b.sessions - a.sessions);
+  const sorted = [...totals.values()].sort((a, b) => b.sessions - a.sessions);
   if (sorted.length <= top) return sorted;
-  const rest = sorted.slice(top - 1).reduce((sum, s) => sum + s.sessions, 0);
-  return [...sorted.slice(0, top - 1), { name: 'Other', sessions: rest }];
+  const other = { name: 'Other', sessions: 0, engaged: 0 };
+  for (const s of sorted.slice(top - 1)) {
+    other.sessions += s.sessions;
+    other.engaged += s.engaged;
+  }
+  return [...sorted.slice(0, top - 1), other];
 }
 
 function centralYmd(date) {
@@ -164,16 +172,42 @@ function addDaysYmd(ymd, days) {
   return d.toISOString().slice(0, 10);
 }
 
-// Orders placed (createdAt, Central time) from startYmd to endYmd, cancelled ones excluded.
-// Orders placed in the period (Central time), whatever their pickup date. Cancelled and rejected ones are left out.
-async function countOrdersPlaced(startYmd, endYmd, scanOrdersCreated) {
+function datesBetween(startYmd, endYmd) {
+  const dates = [];
+  for (let d = startYmd; d <= endYmd; d = addDaysYmd(d, 1)) dates.push(d);
+  return dates;
+}
+
+// Rows keyed by GA4's date dimension (YYYYMMDD) as one number per date. GA4 leaves out empty days, so fill with 0.
+export function dailyValues(rows, dates, metric = 0) {
+  const byDate = new Map();
+  for (const { dims, values } of rows) byDate.set(dims[0], (byDate.get(dims[0]) || 0) + (values[metric] || 0));
+  return dates.map(d => byDate.get(d.replace(/-/g, '')) || 0);
+}
+
+// Sessions as [weekday 0=Sunday][3-hour block 0=midnight].
+export function weekGrid(rows) {
+  const grid = Array.from({ length: 7 }, () => Array(8).fill(0));
+  for (const { dims, values } of rows) {
+    const day = Number(dims[0]);
+    const block = Math.floor(Number(dims[1]) / 3);
+    if (grid[day]?.[block] !== undefined) grid[day][block] += values[0];
+  }
+  return grid;
+}
+
+// Orders placed per Central-time day, as a Map of YYYY-MM-DD to count, whatever their pickup date.
+// Cancelled and rejected orders are left out.
+async function ordersPlacedByDay(startYmd, endYmd, scanOrdersCreated) {
   // createdAt is UTC, so scan a day either side and keep the exact Central-time days here.
   const orders = await scanOrdersCreated(addDaysYmd(startYmd, -1), addDaysYmd(endYmd, 2));
-  return orders.filter((order) => {
-    if (!order.createdAt || INACTIVE_STATUSES.has(String(order.status || '').toUpperCase())) return false;
+  const byDay = new Map();
+  for (const order of orders) {
+    if (!order.createdAt || INACTIVE_STATUSES.has(String(order.status || '').toUpperCase())) continue;
     const placed = centralYmd(new Date(order.createdAt));
-    return placed >= startYmd && placed <= endYmd;
-  }).length;
+    if (placed >= startYmd && placed <= endYmd) byDay.set(placed, (byDay.get(placed) || 0) + 1);
+  }
+  return byDay;
 }
 
 async function realtimeUsers() {
@@ -190,17 +224,29 @@ async function buildReport(days, scanOrdersCreated) {
     return filters.length === 1 ? filters[0] : { orGroup: { expressions: filters } };
   };
 
+  // The owners' own admin visits would swamp the page numbers.
+  const notAdmin = (fieldName) => ({ notExpression: { filter: { fieldName, stringFilter: { matchType: 'BEGINS_WITH', value: '/admin' } } } });
+
   const endYmd = centralYmd(new Date());
   const startYmd = addDaysYmd(endYmd, -(days - 1));
 
-  const [first, second, live, orders] = await Promise.all([
+  const dates = datesBetween(startYmd, endYmd);
+  // Traffic follows the Saturday market, so charts compare with a whole number of weeks earlier.
+  const compareWeeks = Math.ceil(days / 7);
+  const compareDates = dates.map(d => addDaysYmd(d, -7 * compareWeeks));
+  const daily = { startDate: startYmd, endDate: endYmd };
+  // Whole weeks only, so every weekday is counted the same number of times.
+  const gridWeeks = Math.floor(days / 7);
+
+  await getAccessToken(); // once, before the parallel calls
+  const [first, second, charts, live, ordersByDay] = await Promise.all([
     dataApi('batchRunReports', {
       requests: [
-        { dateRanges: [current, previous], metrics: [{ name: 'activeUsers' }, { name: 'sessions' }, { name: 'newUsers' }, { name: 'screenPageViews' }] },
+        { dateRanges: [current, previous], metrics: [{ name: 'activeUsers' }, { name: 'sessions' }, { name: 'newUsers' }, { name: 'screenPageViews' }, { name: 'engagedSessions' }, { name: 'averageSessionDuration' }] },
         { dateRanges: [current], dimensions: [{ name: 'deviceCategory' }], metrics: [{ name: 'activeUsers' }] },
-        { dateRanges: [current], dimensions: [{ name: 'sessionSource' }], metrics: [{ name: 'sessions' }], orderBys: byMetricDesc('sessions'), limit: 50 },
+        { dateRanges: [current], dimensions: [{ name: 'sessionSource' }], metrics: [{ name: 'sessions' }, { name: 'engagedSessions' }], orderBys: byMetricDesc('sessions'), limit: 50 },
         { dateRanges: [current], dimensions: [{ name: 'city' }, { name: 'region' }], metrics: [{ name: 'activeUsers' }], orderBys: byMetricDesc('activeUsers'), limit: 40 },
-        { dateRanges: [current], dimensions: [{ name: 'pagePath' }], metrics: [{ name: 'screenPageViews' }], orderBys: byMetricDesc('screenPageViews'), limit: 8 },
+        { dateRanges: [current], dimensions: [{ name: 'pagePath' }], dimensionFilter: notAdmin('pagePath'), metrics: [{ name: 'screenPageViews' }, { name: 'activeUsers' }, { name: 'userEngagementDuration' }], orderBys: byMetricDesc('screenPageViews'), limit: 10 },
       ],
     }),
     dataApi('batchRunReports', {
@@ -208,20 +254,63 @@ async function buildReport(days, scanOrdersCreated) {
         { dateRanges: [current], metrics: [{ name: 'activeUsers' }], dimensionFilter: pathFilter('/menu') },
         { dateRanges: [current], metrics: [{ name: 'activeUsers' }], dimensionFilter: pathFilter('/preorder', '/special-preorder') }, // both order pages: orders count both
         { dateRanges: [current], dimensions: [{ name: 'dayOfWeekName' }, { name: 'hour' }], metrics: [{ name: 'sessions' }], orderBys: byMetricDesc('sessions'), limit: 1 },
+        { dateRanges: [current], dimensions: [{ name: 'landingPage' }], dimensionFilter: notAdmin('landingPage'), metrics: [{ name: 'sessions' }, { name: 'engagedSessions' }], orderBys: byMetricDesc('sessions'), limit: 10 },
       ],
     }),
+    // Charts are extra: if this batch fails, the rest of the tab still loads.
+    dataApi('batchRunReports', {
+      requests: [
+        { dateRanges: [{ startDate: compareDates[0], endDate: endYmd }], dimensions: [{ name: 'date' }], metrics: [{ name: 'activeUsers' }, { name: 'screenPageViews' }], dimensionFilter: notAdmin('pagePath'), limit: 400 },
+        { dateRanges: [daily], dimensions: [{ name: 'date' }], metrics: [{ name: 'activeUsers' }], dimensionFilter: pathFilter('/preorder', '/special-preorder'), limit: 400 },
+        { dateRanges: [daily], dimensions: [{ name: 'date' }, { name: 'sessionSource' }], metrics: [{ name: 'sessions' }], limit: 10000 },
+        { dateRanges: [{ startDate: addDaysYmd(endYmd, -(gridWeeks * 7 - 1)), endDate: endYmd }], dimensions: [{ name: 'dayOfWeek' }, { name: 'hour' }], metrics: [{ name: 'sessions' }], limit: 168 },
+        { dateRanges: [current], dimensions: [{ name: 'newVsReturning' }], metrics: [{ name: 'activeUsers' }] },
+      ],
+    }).catch((err) => {
+      console.error('Analytics charts failed:', err);
+      return null;
+    }),
     realtimeUsers(),
-    countOrdersPlaced(startYmd, endYmd, scanOrdersCreated),
+    ordersPlacedByDay(startYmd, endYmd, scanOrdersCreated),
   ]);
 
   const [totalsR, devicesR, sourcesR, citiesR, pagesR] = first.reports || [];
-  const [menuR, preorderR, busiestR] = second.reports || [];
+  const [menuR, preorderR, busiestR, landingR] = second.reports || [];
+  const orders = [...ordersByDay.values()].reduce((sum, n) => sum + n, 0);
   const totalsRows = rowsOf(totalsR);
   // With two date ranges GA4 appends a dateRange dimension: date_range_0 (current), date_range_1 (previous).
-  const pick = (name) => totalsRows.find(r => r.dims[r.dims.length - 1] === name)?.values || [0, 0, 0, 0];
-  const [users, sessions, newUsers, pageViews] = pick('date_range_0');
+  const pick = (name) => totalsRows.find(r => r.dims[r.dims.length - 1] === name)?.values || [0, 0, 0, 0, 0, 0];
+  const [users, sessions, newUsers, pageViews, engagedSessions, avgSessionSeconds] = pick('date_range_0');
   const [prevUsers, prevSessions] = pick('date_range_1');
   const busiest = rowsOf(busiestR)[0];
+  const sources = groupSources(rowsOf(sourcesR));
+
+  let chartData = {};
+  if (charts) {
+    const [dailyR, preorderDailyR, sourceDailyR, gridR, returningR] = (charts.reports || []).map(rowsOf);
+    const usersOfType = (type) => returningR.find(r => r.dims[0] === type)?.values[0] || 0;
+    chartData = {
+      daily: {
+        dates,
+        visitors: dailyValues(dailyR, dates, 0),
+        pageViews: dailyValues(dailyR, dates, 1),
+        preorderVisitors: dailyValues(preorderDailyR, dates),
+        orders: dates.map(d => ordersByDay.get(d) || 0),
+        sources: sources.filter(s => s.name !== 'Other').slice(0, 4).map(({ name }) => ({
+          name,
+          sessions: dailyValues(sourceDailyR.filter(r => sourceLabel(r.dims[1]) === name), dates),
+        })),
+        compare: {
+          weeks: compareWeeks,
+          dates: compareDates,
+          visitors: dailyValues(dailyR, compareDates, 0),
+          pageViews: dailyValues(dailyR, compareDates, 1),
+        },
+      },
+      weekGrid: { weeks: gridWeeks, sessions: weekGrid(gridR) },
+      returning: { new: usersOfType('new'), returning: usersOfType('returning') },
+    };
+  }
 
   return {
     connected: true,
@@ -231,7 +320,7 @@ async function buildReport(days, scanOrdersCreated) {
     endDate: endYmd,
     updatedAt: new Date().toISOString(),
     realtime: { activeUsers: live },
-    totals: { users, sessions, newUsers, pageViews, prevUsers, prevSessions },
+    totals: { users, sessions, newUsers, pageViews, engagedSessions, avgSessionSeconds, prevUsers, prevSessions },
     orders: { count: orders },
     funnel: [
       { step: 'Visited the site', users },
@@ -240,11 +329,15 @@ async function buildReport(days, scanOrdersCreated) {
       { step: 'Placed a preorder', users: orders },
     ],
     devices: rowsOf(devicesR).map(r => ({ name: r.dims[0], users: r.values[0] })).sort((a, b) => b.users - a.users),
-    sources: groupSources(rowsOf(sourcesR)),
+    sources,
     cities: rowsOf(citiesR)
       .filter(r => r.dims[0] && r.dims[0] !== '(not set)')
       .map(r => ({ city: r.dims[0], region: r.dims[1], users: r.values[0] })),
-    pages: rowsOf(pagesR).map(r => ({ path: r.dims[0], views: r.values[0] })),
+    pages: rowsOf(pagesR).map(r => ({ path: r.dims[0], views: r.values[0], users: r.values[1], seconds: r.values[1] ? r.values[2] / r.values[1] : 0 })),
+    landingPages: rowsOf(landingR)
+      .filter(r => r.dims[0] !== '(not set)')
+      .map(r => ({ path: r.dims[0], sessions: r.values[0], engaged: r.values[1] })),
+    ...chartData,
     busiest: busiest ? { day: busiest.dims[0], hour: num(busiest.dims[1]), sessions: busiest.values[0] } : null,
   };
 }
