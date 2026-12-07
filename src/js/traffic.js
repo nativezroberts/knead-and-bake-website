@@ -184,8 +184,8 @@ export function createTrafficView({ authFetch, apiBase }) {
     // GA misses some visits (ad blockers, privacy settings), so orders can outnumber tracked preorder-page visitors.
     const callout = !preorderViewers ? ''
       : orders > preorderViewers
-        ? `${fmt(orders)} orders, but Google Analytics only saw ${fmt(preorderViewers)} people open the preorder page. It misses some visits (ad blockers, privacy settings), so treat these steps as a rough guide.`
-        : `<strong>${pctText(orders, preorderViewers)}</strong> conversion on the preorder page: ${fmt(orders)} orders from ${fmt(preorderViewers)} visitors. Orders come from your order records; the other steps from Google Analytics.`;
+        ? `${fmt(orders)} orders, but Google Analytics only saw ${fmt(preorderViewers)} people open a preorder page. It misses some visits (ad blockers, privacy settings), so treat these steps as a rough guide.`
+        : `<strong>${pctText(orders, preorderViewers)}</strong> conversion on the preorder pages: ${fmt(orders)} orders from ${fmt(preorderViewers)} visitors. Orders come from your order records; the other steps from Google Analytics.`;
 
     $('tr-sub').textContent = `Last ${d.days} days · ${shortDate(d.startDate)} to ${shortDate(d.endDate)}`;
     body.innerHTML = `

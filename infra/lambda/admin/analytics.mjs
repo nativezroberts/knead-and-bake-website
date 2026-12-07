@@ -19,7 +19,7 @@ const REPORT_TTL_MS = 10 * 60 * 1000;
 const REALTIME_TTL_MS = 60 * 1000;
 const MIN_REFRESH_MS = 60 * 1000;
 const FETCH_TIMEOUT_MS = 6000;
-// Orders are queried by pickup date; a preorder is picked up within two weeks of being placed.
+// Order statuses that don't count as placed (the scheduler's inactive set).
 const INACTIVE_STATUSES = new Set(['CANCELLED', 'REJECTED']);
 
 const ssm = new SSMClient({});
@@ -185,7 +185,10 @@ async function buildReport(days, scanOrdersCreated) {
   const current = { startDate: `${days - 1}daysAgo`, endDate: 'today' };
   const previous = { startDate: `${days * 2 - 1}daysAgo`, endDate: `${days}daysAgo` };
   const byMetricDesc = (name) => [{ metric: { metricName: name }, desc: true }];
-  const pathFilter = (prefix) => ({ filter: { fieldName: 'pagePath', stringFilter: { matchType: 'BEGINS_WITH', value: prefix } } });
+  const pathFilter = (...prefixes) => {
+    const filters = prefixes.map(value => ({ filter: { fieldName: 'pagePath', stringFilter: { matchType: 'BEGINS_WITH', value } } }));
+    return filters.length === 1 ? filters[0] : { orGroup: { expressions: filters } };
+  };
 
   const endYmd = centralYmd(new Date());
   const startYmd = addDaysYmd(endYmd, -(days - 1));
@@ -203,7 +206,7 @@ async function buildReport(days, scanOrdersCreated) {
     dataApi('batchRunReports', {
       requests: [
         { dateRanges: [current], metrics: [{ name: 'activeUsers' }], dimensionFilter: pathFilter('/menu') },
-        { dateRanges: [current], metrics: [{ name: 'activeUsers' }], dimensionFilter: pathFilter('/preorder') },
+        { dateRanges: [current], metrics: [{ name: 'activeUsers' }], dimensionFilter: pathFilter('/preorder', '/special-preorder') }, // both order pages: orders count both
         { dateRanges: [current], dimensions: [{ name: 'dayOfWeekName' }, { name: 'hour' }], metrics: [{ name: 'sessions' }], orderBys: byMetricDesc('sessions'), limit: 1 },
       ],
     }),
@@ -233,7 +236,7 @@ async function buildReport(days, scanOrdersCreated) {
     funnel: [
       { step: 'Visited the site', users },
       { step: 'Viewed the menu', users: rowsOf(menuR)[0]?.values[0] || 0 },
-      { step: 'Opened the preorder page', users: rowsOf(preorderR)[0]?.values[0] || 0 },
+      { step: 'Opened a preorder page', users: rowsOf(preorderR)[0]?.values[0] || 0 },
       { step: 'Placed a preorder', users: orders },
     ],
     devices: rowsOf(devicesR).map(r => ({ name: r.dims[0], users: r.values[0] })).sort((a, b) => b.users - a.users),
