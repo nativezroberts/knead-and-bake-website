@@ -6,7 +6,7 @@
  * Regular-market wording must match src/js/text-confirmation.js (admin page).
  */
 
-const SITE_URL = 'https://kneadandbaketx.com';
+const SITE_URL = 'https://www.kneadandbaketx.com'; // www: the bare domain 404s on every page but the homepage
 const MARKET_NAME = 'Castell Street Market';
 
 function esc(str) {
