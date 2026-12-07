@@ -217,6 +217,13 @@ export function mergeSales({ preorders, squareOrders, catalogNames = [], fromYmd
   // Every online preorder payment, whatever its pickup date: a payment taken this week for
   // next Saturday is a preorder, not a walk-up, in every report.
   const onlinePaymentIds = new Set(preorders.map(o => o.squarePaymentId).filter(id => id && id !== 'unknown'));
+  const byPaymentId = new Map(preorders.filter(o => o.squarePaymentId).map(o => [o.squarePaymentId, o]));
+  // A refund on a preorder's own Square payment comes off that preorder, on its pickup day.
+  const refundsByPreorder = new Map();
+  const noteRefund = (preorder, so) => {
+    const cents = refundedCents(so);
+    if (cents) refundsByPreorder.set(preorder.orderId, (refundsByPreorder.get(preorder.orderId) || 0) + cents);
+  };
 
   // Preorders not paid online but handed over (or marked paid) at the market: candidates
   // for a POS sale with the same items rung up at about the same time.
@@ -251,8 +258,10 @@ export function mergeSales({ preorders, squareOrders, catalogNames = [], fromYmd
     const date = centralYmd(so.closed_at || so.created_at);
     if (!inRange(date)) continue;
     const paymentIds = (so.tenders || []).flatMap(t => [t.payment_id, t.id]).filter(Boolean);
-    if (paymentIds.some(id => onlinePaymentIds.has(id))) {
+    const onlineId = paymentIds.find(id => onlinePaymentIds.has(id));
+    if (onlineId) {
       skippedOnline += 1;
+      noteRefund(byPaymentId.get(onlineId), so);
       continue;
     }
     const items = (so.line_items || []).map(li => ({ name: li.name || li.variation_name || 'Custom amount', qty: Math.round(Number(li.quantity) || 0) }));
@@ -269,6 +278,7 @@ export function mergeSales({ preorders, squareOrders, catalogNames = [], fromYmd
     });
     if (best >= 0) {
       paidBy.set(candidates[best].order.orderId, 'card at pickup');
+      noteRefund(candidates[best].order, so);
       continue;
     }
     const totalCents = orderNetCents(so);
@@ -306,11 +316,13 @@ export function mergeSales({ preorders, squareOrders, catalogNames = [], fromYmd
       const share = lineSum ? ((Number(i.price) || 0) * i.qty * 100) / lineSum : 1 / o.items.length;
       add(o.pickupDate, channel, display(i.name), i.qty, Math.round(o.totalCents * share));
     }
+    const refund = Math.min(o.totalCents, refundsByPreorder.get(o.orderId) || 0);
+    if (refund) add(o.pickupDate, channel, 'Refunds', 0, -refund);
     if (!paidBy.has(o.orderId)) paidBy.set(o.orderId, o.squarePaymentId && o.squarePaymentId !== 'unknown' ? 'online' : 'cash (assumed)');
     const who = String(o.phone || '').replace(/\D/g, '').slice(-10) || String(o.email || '').trim().toLowerCase();
     // A short one-way key, so the page can count repeat customers for any date range without contact details.
     const customer = who ? createHash('sha256').update(who).digest('hex').slice(0, 12) : '';
-    orders.push({ date: o.pickupDate, channel, cents: o.totalCents, paidBy: paidBy.get(o.orderId), customer });
+    orders.push({ date: o.pickupDate, channel, cents: o.totalCents - refund, paidBy: paidBy.get(o.orderId), customer });
     if (who) customers.set(who, (customers.get(who) || 0) + 1);
   }
 
