@@ -1,7 +1,16 @@
 /**
  * Traffic tab: Google Analytics numbers for the admin page, from GET /api/admin/analytics.
- * Visitors, funnel to a placed preorder, sources, towns on a schematic map, and top pages.
+ * Daily line charts, funnel to a placed preorder, sources, busy times, towns on a schematic map, and pages.
  */
+
+import { lineChart, formatDay } from './traffic-charts.js';
+
+// Checked for color-blind separation and contrast on the card background.
+const GREEN = '#1B7A4B';
+const GOLD = '#B88516';
+const GRAY = '#A89F8D';
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const TIME_BLOCKS = ['12a', '3a', '6a', '9a', '12p', '3p', '6p', '9p'];
 
 const NEW_BRAUNFELS = [29.703, -98.1245];
 const MAP_RADIUS_MI = 60;
@@ -43,8 +52,9 @@ function hourLabel(hour) {
   return `${h % 12 || 12} ${h < 12 ? 'AM' : 'PM'}`;
 }
 
-function shortDate(ymd) {
-  return new Date(`${ymd}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+function duration(seconds) {
+  const s = Math.round(Number(seconds) || 0);
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
 }
 
 function minutesAgo(iso) {
@@ -108,6 +118,7 @@ export function placeTowns(cities, mapPx = 480) {
 
 export function createTrafficView({ authFetch, apiBase }) {
   const state = { range: '30d', data: null };
+  let chartCleanups = [];
   let latest = 0; // id of the newest load; older responses are dropped
   const $ = (id) => document.getElementById(id);
 
@@ -141,6 +152,121 @@ export function createTrafficView({ authFetch, apiBase }) {
     return { inner: `${rings}${dots}<span class="tr-home" title="New Braunfels"></span>${labels}`, top, elsewhere };
   }
 
+  function legend(items) {
+    return `<p class="tr-legend">${items.map(([color, name]) => `<span><span class="tr-key" style="background:${color}"></span>${escapeHtml(name)}</span>`).join('')}</p>`;
+  }
+
+  function weeksAgo(weeks) {
+    return weeks === 1 ? 'a week earlier' : `${weeks} weeks earlier`;
+  }
+
+  function trendCards(daily) {
+    if (!daily) return '<p class="tr-callout tr-gap">The daily charts didn’t load. Refresh in a minute to try again.</p>';
+    const compare = legend([[GREEN, 'This period'], [GRAY, `Same weekdays, ${weeksAgo(daily.compare.weeks)}`]]);
+    return `
+      <section class="tr-card tr-gap" aria-labelledby="tr-daily">
+        <h3 id="tr-daily">Visitors per day</h3>
+        ${compare}
+        <div data-tr-chart="visitors"></div>
+      </section>
+      <div class="tr-grid">
+        <section class="tr-card" aria-labelledby="tr-preorders-daily">
+          <h3 id="tr-preorders-daily">Preorder interest per day</h3>
+          ${legend([[GREEN, 'Opened a preorder page'], [GOLD, 'Orders placed']])}
+          <div data-tr-chart="preorders"></div>
+        </section>
+        <section class="tr-card" aria-labelledby="tr-views-daily">
+          <h3 id="tr-views-daily">Page views per day</h3>
+          ${compare}
+          <div data-tr-chart="pageViews"></div>
+        </section>
+      </div>
+      ${daily.sources.length ? `
+      <section class="tr-card tr-gap" aria-labelledby="tr-sources-daily">
+        <h3 id="tr-sources-daily">Sessions per day by source</h3>
+        <div class="tr-multiples">
+          ${daily.sources.map((s, i) => `<div><p class="tr-multiple-title"><strong>${escapeHtml(s.name)}</strong> <span class="cc-muted">busiest day ${fmt(Math.max(...s.sessions))}</span></p><div data-tr-chart="source-${i}"></div></div>`).join('')}
+        </div>
+        <p class="tr-note">Each chart has its own scale. A jump that lasts one day usually follows a post or an email.</p>
+      </section>` : ''}`;
+  }
+
+  function mountCharts(daily) {
+    chartCleanups.forEach(stop => stop());
+    chartCleanups = [];
+    if (!daily) return;
+    const { dates, compare } = daily;
+    const mount = (key, options) => {
+      const host = $('tr-body').querySelector(`[data-tr-chart="${key}"]`);
+      if (host) chartCleanups.push(lineChart(host, { dates, ...options }));
+    };
+    const withEarlier = (key) => [
+      { name: 'This period', color: GREEN, values: daily[key], dates },
+      { name: 'Earlier', color: GRAY, values: compare[key], dates: compare.dates, muted: true },
+    ];
+    mount('visitors', { label: 'Visitors per day', height: 240, series: withEarlier('visitors') });
+    mount('pageViews', { label: 'Page views per day', series: withEarlier('pageViews') });
+    mount('preorders', {
+      label: 'Preorder page visitors and orders per day',
+      series: [
+        { name: 'opened a preorder page', color: GREEN, values: daily.preorderVisitors },
+        { name: 'orders placed', color: GOLD, values: daily.orders },
+      ],
+    });
+    daily.sources.forEach((s, i) => mount(`source-${i}`, {
+      label: `Sessions per day from ${s.name}`, height: 130, series: [{ name: 'sessions', color: GREEN, values: s.sessions }],
+    }));
+  }
+
+  function weekGridCard(grid) {
+    if (!grid) return '';
+    const max = Math.max(1, ...grid.sessions.flat());
+    const cell = (v) => {
+      const strength = v / max;
+      return `<td style="background:rgba(16,84,51,${(0.04 + 0.86 * strength).toFixed(2)});color:${strength > 0.72 ? '#FFFDF9' : 'inherit'}">${fmt(v)}</td>`;
+    };
+    return `
+      <section class="tr-card tr-card--wide" aria-labelledby="tr-week">
+        <h3 id="tr-week">When people visit</h3>
+        <table class="tr-week">
+          <thead><tr><td></td>${TIME_BLOCKS.map(t => `<th scope="col">${t}</th>`).join('')}</tr></thead>
+          <tbody>${grid.sessions.map((row, day) => `<tr><th scope="row">${WEEKDAYS[day]}</th>${row.map(cell).join('')}</tr>`).join('')}</tbody>
+        </table>
+        <p class="tr-note">Sessions in each 3-hour block over the last ${grid.weeks === 1 ? '7 days' : `${grid.weeks} weeks`}. Darker is busier. A big overnight number is usually bots or email scanners, not customers.</p>
+      </section>`;
+  }
+
+  function landingCard(landingPages) {
+    if (!landingPages) return '';
+    return `
+      <section class="tr-card" aria-labelledby="tr-landing">
+        <h3 id="tr-landing">First page people see</h3>
+        <table class="tr-table">
+          <thead><tr><th scope="col">Page</th><th scope="col" class="num">Sessions</th><th scope="col" class="num">Engaged</th></tr></thead>
+          <tbody>${landingPages.map(p => `<tr><td>${escapeHtml(pageName(p.path))}</td><td class="num">${fmt(p.sessions)}</td><td class="num">${pctText(p.engaged, p.sessions)}</td></tr>`).join('') || '<tr><td colspan="3">No visits yet.</td></tr>'}</tbody>
+        </table>
+      </section>`;
+  }
+
+  function dailyTable(daily) {
+    if (!daily) return '';
+    const rows = daily.dates.map((date, i) => `<tr><th scope="row">${escapeHtml(formatDay(date, true))}</th>${
+      [daily.visitors, daily.compare.visitors, daily.pageViews, daily.compare.pageViews, daily.preorderVisitors, daily.orders, ...daily.sources.map(s => s.sessions)]
+        .map(values => `<td class="num">${fmt(values[i])}</td>`).join('')}</tr>`);
+    const ago = `${daily.compare.weeks} wk earlier`;
+    return `
+      <details class="tr-card tr-gap tr-daily">
+        <summary>Daily numbers as a table</summary>
+        <div class="tr-scroll" tabindex="0" role="region" aria-label="Daily numbers">
+          <table class="tr-table">
+            <thead><tr>${['Day', 'Visitors', ago, 'Page views', ago, 'Preorder page', 'Orders', ...daily.sources.map(s => s.name)]
+              .map((h, i) => `<th scope="col"${i ? ' class="num"' : ''}>${escapeHtml(h)}</th>`).join('')}</tr></thead>
+            <tbody>${rows.reverse().join('')}</tbody>
+          </table>
+        </div>
+      </details>`;
+  }
+
   function renderProblem(d) {
     if (d.notDeployed) {
       $('tr-body').innerHTML = `
@@ -167,6 +293,7 @@ export function createTrafficView({ authFetch, apiBase }) {
     const body = $('tr-body');
     if (!body || !d) return;
     if (!d.connected) {
+      mountCharts(null);
       renderProblem(d);
       return;
     }
@@ -187,7 +314,7 @@ export function createTrafficView({ authFetch, apiBase }) {
         ? `${fmt(orders)} orders, but Google Analytics only saw ${fmt(preorderViewers)} people open a preorder page. It misses some visits (ad blockers, privacy settings), so treat these steps as a rough guide.`
         : `<strong>${pctText(orders, preorderViewers)}</strong> conversion on the preorder pages: ${fmt(orders)} orders from ${fmt(preorderViewers)} visitors. Orders come from your order records; the other steps from Google Analytics.`;
 
-    $('tr-sub').textContent = `Last ${d.days} days · ${shortDate(d.startDate)} to ${shortDate(d.endDate)}`;
+    $('tr-sub').textContent = `Last ${d.days} days · ${formatDay(d.startDate)} to ${formatDay(d.endDate)}`;
     body.innerHTML = `
       <p class="tr-note"><span class="tr-live" aria-hidden="true"></span>Connected to Google Analytics · updated ${escapeHtml(minutesAgo(d.updatedAt))}</p>
       <div class="tr-kpis">
@@ -196,8 +323,11 @@ export function createTrafficView({ authFetch, apiBase }) {
         ${kpi('Preorder conversion', pctText(orders, visitors, 1), `${fmt(orders)} orders ÷ ${fmt(visitors)} visitors`)}
         ${kpi('On phones', deviceShare('mobile'), `${deviceShare('desktop')} computer, ${deviceShare('tablet')} tablet`)}
         ${kpi('On site now', fmt(d.realtime?.activeUsers || 0), 'in the last 30 minutes')}
+        ${kpi('Returning visitors', d.returning ? pctText(d.returning.returning, d.returning.new + d.returning.returning) : '–', d.returning ? `${fmt(d.returning.returning)} had visited before` : 'not available')}
+        ${kpi('Average visit', totals.avgSessionSeconds == null ? '–' : duration(totals.avgSessionSeconds), totals.engagedSessions == null ? 'not available' : `${pctText(totals.engagedSessions, totals.sessions)} of sessions engaged`)}
         ${kpi('Busiest time', d.busiest ? `${d.busiest.day.slice(0, 3)} ${hourLabel(d.busiest.hour)}` : 'None yet', 'most sessions in one hour')}
       </div>
+      ${trendCards(d.daily)}
       <div class="tr-grid">
         <section class="tr-card tr-card--wide" aria-labelledby="tr-funnel">
           <h3 id="tr-funnel">From visit to preorder</h3>
@@ -206,8 +336,13 @@ export function createTrafficView({ authFetch, apiBase }) {
         </section>
         <section class="tr-card" aria-labelledby="tr-sources">
           <h3 id="tr-sources">Where visits come from</h3>
-          ${sources.length ? sources.map(s => barRow(s.name, `<strong>${pctText(s.sessions, totalSessions)}</strong> <span class="cc-muted">${fmt(s.sessions)} sessions</span>`, pct(s.sessions, totalSessions))).join('') : '<p class="cc-empty">No visits yet.</p>'}
+          ${sources.length ? sources.map(s => barRow(s.name, `<strong>${pctText(s.sessions, totalSessions)}</strong> <span class="cc-muted">${fmt(s.sessions)} sessions${s.engaged == null ? '' : `, ${pctText(s.engaged, s.sessions)} engaged`}</span>`, pct(s.sessions, totalSessions))).join('') : '<p class="cc-empty">No visits yet.</p>'}
+          <p class="tr-note">Engaged means they stayed 10 seconds or more, or looked at 2 or more pages.</p>
         </section>
+      </div>
+      <div class="tr-grid">
+        ${weekGridCard(d.weekGrid)}
+        ${landingCard(d.landingPages)}
       </div>
       <div class="tr-grid">
         <section class="tr-card tr-card--wide" aria-labelledby="tr-towns">
@@ -224,12 +359,15 @@ export function createTrafficView({ authFetch, apiBase }) {
           </table>
           <h3>Top pages</h3>
           <table class="tr-table">
+            <thead><tr><th scope="col">Page</th><th scope="col" class="num">Views</th><th scope="col" class="num">Avg time</th></tr></thead>
             <tbody>
-              ${pages.map(p => `<tr><td>${escapeHtml(pageName(p.path))}</td><td class="num">${fmt(p.views)} views</td></tr>`).join('') || '<tr><td>No page views yet.</td></tr>'}
+              ${pages.map(p => `<tr><td>${escapeHtml(pageName(p.path))}</td><td class="num">${fmt(p.views)}</td><td class="num">${p.seconds == null ? '–' : duration(p.seconds)}</td></tr>`).join('') || '<tr><td colspan="3">No page views yet.</td></tr>'}
             </tbody>
           </table>
         </section>
-      </div>`;
+      </div>
+      ${dailyTable(d.daily)}`;
+    mountCharts(d.daily);
 
     // Labels were placed for a guessed map width; place them again if the map came out a different size.
     const mapEl = body.querySelector('.tr-map');
