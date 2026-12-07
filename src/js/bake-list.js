@@ -111,6 +111,14 @@ export function buildBakeList(orders, catalog, buffers = {}) {
 }
 
 /** Dough for n loaves from baker's percentages (water, levain and salt as % of flour). */
+/** The next market and the one after it, stepping over skipped Saturdays. */
+export function marketDates(next, skipDates = []) {
+  const skip = new Set(skipDates);
+  let following = addDaysYmd(next, 7);
+  for (let i = 0; i < 12 && skip.has(following); i++) following = addDaysYmd(following, 7);
+  return [next, following];
+}
+
 export function doughFor(loaves, formula) {
   const f = { ...DEFAULT_FORMULA, ...formula };
   const dough = loaves * f.loafGrams;
@@ -139,7 +147,8 @@ function writeStore(store) {
 
 export function createBakeListView({ authFetch, apiBase }) {
   const store = readStore();
-  const state = { dates: [], ymd: null, preorderOpen: false, orders: [], catalog: [] };
+  // ymd is the date the shown orders belong to; requested is the chip tapped, which wins once it loads.
+  const state = { dates: [], ymd: null, requested: null, preorderOpen: false, orders: [], catalog: [] };
   let latest = 0; // the newest load wins
   const $ = (id) => document.getElementById(id);
 
@@ -242,8 +251,9 @@ export function createBakeListView({ authFetch, apiBase }) {
   function renderDates() {
     const wrap = $('bk-dates');
     if (!wrap) return;
+    const pressed = state.requested || state.ymd;
     wrap.innerHTML = state.dates.map(ymd => `
-      <button type="button" class="cc-chip" data-bk-date="${ymd}" aria-pressed="${ymd === state.ymd}">${escapeHtml(formatDay(ymd))}</button>`).join('');
+      <button type="button" class="cc-chip" data-bk-date="${ymd}" aria-pressed="${ymd === pressed}">${escapeHtml(formatDay(ymd))}</button>`).join('');
   }
 
   async function load() {
@@ -257,8 +267,9 @@ export function createBakeListView({ authFetch, apiBase }) {
       const info = await getMarketInfo();
       const next = info?.nextMarket?.dateISO;
       if (!next) throw new Error('Could not work out the next market date.');
-      const dates = [next, addDaysYmd(next, 7)];
-      const ymd = dates.includes(state.ymd) ? state.ymd : next;
+      const dates = marketDates(next, info.skipDates);
+      const want = state.requested || state.ymd;
+      const ymd = dates.includes(want) ? want : next;
       const [summary, inventory, menu] = await Promise.all([
         getJson(`${apiBase}/api/admin/preorders/summary?weekStart=${encodeURIComponent(weekStartOf(ymd))}`),
         getJson(`${apiBase}/api/admin/inventory`),
@@ -268,6 +279,7 @@ export function createBakeListView({ authFetch, apiBase }) {
       Object.assign(state, {
         dates,
         ymd,
+        requested: null,
         preorderOpen: !!info.preorderOpen,
         orders: (summary.summary?.orders || []).filter(o => o.pickupDate === ymd),
         catalog: buildCatalog(menu, inventory.products || []),
@@ -276,6 +288,9 @@ export function createBakeListView({ authFetch, apiBase }) {
       render();
     } catch (e) {
       if (mine !== latest) return;
+      // Keep showing the date whose orders are on screen.
+      state.requested = null;
+      renderDates();
       error.textContent = e.message || 'Could not load the bake list.';
       error.classList.remove('hidden');
     } finally {
@@ -311,8 +326,8 @@ export function createBakeListView({ authFetch, apiBase }) {
     if (!panel) return;
     panel.addEventListener('click', (e) => {
       const date = e.target.closest('[data-bk-date]');
-      if (date && date.dataset.bkDate !== state.ymd) {
-        state.ymd = date.dataset.bkDate;
+      if (date && date.dataset.bkDate !== (state.requested || state.ymd)) {
+        state.requested = date.dataset.bkDate;
         renderDates();
         load();
         return;
