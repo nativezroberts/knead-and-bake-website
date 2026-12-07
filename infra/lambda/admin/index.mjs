@@ -22,6 +22,7 @@ import {
 import { createProduct, updateProduct, toProductResponse } from './products.mjs';
 import { buildContactButtonsHtml, buildContactLinksText } from './confirmation-text.mjs';
 import { buildSocialPromptEmail } from './social-prompt.mjs';
+import { getAnalytics } from './analytics.mjs';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const s3 = new S3Client({});
@@ -1625,6 +1626,11 @@ export async function handler(event) {
   }
 
   // Preorder summary
+  // Google Analytics for the Traffic tab
+  if (path === '/api/admin/analytics' && method === 'GET') {
+    return getAnalytics(event.queryStringParameters || {}, { response, queryOrdersByPickupDate });
+  }
+
   if (path === '/api/admin/preorders/summary' && method === 'GET') {
     const weekStart = event.queryStringParameters?.weekStart || '';
     return getPreorderSummary(weekStart);

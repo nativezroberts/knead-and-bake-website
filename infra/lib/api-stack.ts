@@ -169,6 +169,8 @@ export class ApiStack extends cdk.Stack {
         SEND_EMAILS: 'true',
         SITE_BUCKET: props.siteBucket.bucketName,
         SITE_UPLOAD_PREFIX: 'news-images',
+        GA4_PROPERTY_ID: '524877277',
+        GA4_KEY_PARAM: '/knead-bake/ga4-service-account',
       },
       logRetention: logs.RetentionDays.ONE_MONTH,
     });
@@ -186,6 +188,15 @@ export class ApiStack extends cdk.Stack {
         `arn:aws:ses:${this.region}:${this.account}:identity/kneadandbaketx.com`,
         `arn:aws:ses:${this.region}:${this.account}:identity/*@kneadandbaketx.com`,
         `arn:aws:ses:${this.region}:${this.account}:identity/allyson.m.roberts@gmail.com`,
+      ],
+    }));
+
+    // Read-only Google Analytics key for the Traffic tab (one parameter, nothing else)
+    adminFn.addToRolePolicy(new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ['ssm:GetParameter'],
+      resources: [
+        `arn:aws:ssm:${this.region}:${this.account}:parameter/knead-bake/ga4-service-account`,
       ],
     }));
 
@@ -437,6 +448,14 @@ export class ApiStack extends cdk.Stack {
 
     httpApi.addRoutes({
       path: '/api/admin/special-markets/{id}/orders',
+      methods: [apigwv2.HttpMethod.GET],
+      integration: adminIntegration,
+      authorizer: jwtAuthorizer,
+    });
+
+    // Google Analytics for the admin Traffic tab (protected by JWT authorizer)
+    httpApi.addRoutes({
+      path: '/api/admin/analytics',
       methods: [apigwv2.HttpMethod.GET],
       integration: adminIntegration,
       authorizer: jwtAuthorizer,

@@ -161,6 +161,7 @@ export function createCommandCenter({ authFetch, apiBase, showToast, openTab, on
     markedPaid: new Set(),     // orders marked paid by a pickup tap, so undo can clear both
     handoffs: new Map(),       // orderId -> { body, pickedUpAt, doneAt } for recent pickup saves
     pendingTexted: new Map(),  // orderId -> { textedAt, doneAt } for recent texted saves
+    liveUsers: null,           // people on the site now (Google Analytics), null if unavailable
     loading: null,
   };
 
@@ -176,6 +177,18 @@ export function createCommandCenter({ authFetch, apiBase, showToast, openTab, on
   async function fetchOrdersFor(ymd) {
     const data = await getJson(`${apiBase}/api/admin/preorders/summary?weekStart=${encodeURIComponent(weekStartOf(ymd))}`);
     return (data.summary?.orders || []).filter(order => order.pickupDate === ymd);
+  }
+
+  // People on the site in the last 30 minutes. Optional: Today works without Analytics.
+  async function fetchLiveUsers() {
+    try {
+      const res = await authFetch(`${apiBase}/api/admin/analytics?view=realtime`);
+      if (!res.ok) return null;
+      const data = await res.json();
+      return data.connected ? Number(data.realtime?.activeUsers) || 0 : null;
+    } catch {
+      return null;
+    }
   }
 
   async function fetchProducts() {
@@ -213,11 +226,13 @@ export function createCommandCenter({ authFetch, apiBase, showToast, openTab, on
     if (!ymd) throw new Error('Could not work out the next market date.');
     const followingYmd = addDaysYmd(ymd, 7);
 
-    const [orders, followingOrders, products] = await Promise.all([
+    const [orders, followingOrders, products, liveUsers] = await Promise.all([
       fetchOrdersFor(ymd),
       fetchOrdersFor(followingYmd),
       fetchProducts(),
+      fetchLiveUsers(),
     ]);
+    state.liveUsers = liveUsers;
 
     state.market = {
       ymd,
@@ -397,7 +412,7 @@ export function createCommandCenter({ authFetch, apiBase, showToast, openTab, on
       <div class="cc-head">
         <div>
           <h2 class="cc-title">Today</h2>
-          <p class="cc-sub">${escapeHtml(formatDay(toYmd(today)))}${onMarketDay ? ' · Market day' : ''}</p>
+          <p class="cc-sub">${escapeHtml(formatDay(toYmd(today)))}${onMarketDay ? ' · Market day' : ''}${state.liveUsers == null ? '' : ` · <span class="tr-live" aria-hidden="true"></span>${state.liveUsers} on site now`}</p>
         </div>
         <button type="button" class="btn btn--outline btn--sm" data-cc-refresh>Refresh</button>
       </div>
