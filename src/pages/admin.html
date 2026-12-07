@@ -381,6 +381,47 @@
     .cc-pick[aria-pressed="true"] { flex-direction: row; gap: 6px; background: var(--color-sage); color: var(--color-paper); }
     .cc-pick:disabled { opacity: 0.6; cursor: progress; }
     .cc-empty { padding: var(--space-6) 0; text-align: center; color: var(--text-secondary); }
+    /* Bake list tab (src/js/bake-list.js) */
+    .bk-body { display: grid; gap: var(--space-4); max-width: 760px; }
+    .bk-hero .cc-big__label { font-size: var(--text-lg); }
+    .bk-split { display: flex; height: 12px; border-radius: 6px; overflow: hidden; background: rgba(255, 253, 249, 0.22); }
+    .bk-split > span { background: var(--color-paper); }
+    .bk-split > .bk-split__buf { background: var(--color-wheat); }
+    .bk-legend { display: flex; flex-wrap: wrap; gap: var(--space-4); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+    .bk-legend i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px; background: var(--color-paper); }
+    .bk-legend i.bk-legend__buf { background: var(--color-wheat); }
+    .bk-hero__note { font-size: var(--text-xs); color: var(--color-wheat-light); }
+    .bk-card { gap: 0; padding: var(--space-3) var(--space-4); }
+    .bk-head, .bk-row { display: grid; grid-template-columns: minmax(0, 1fr) 124px 48px; align-items: center; gap: var(--space-2); }
+    .bk-head { padding-bottom: 6px; border-bottom: 1px solid var(--border-color); font-size: 11px; font-weight: var(--weight-bold); letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-secondary); }
+    .bk-head span { text-align: center; }
+    .bk-head span:last-child { text-align: right; }
+    .admin-section .bk-card .bk-head h3 { margin: 0; font-family: inherit; font-size: 11px; font-weight: var(--weight-bold); letter-spacing: 0.06em; color: var(--text-secondary); }
+    .bk-row { padding: 6px 0; border-bottom: 1px solid var(--color-oat); }
+    .bk-row:last-child { border-bottom: none; }
+    .bk-row__name { display: grid; gap: 1px; min-width: 0; }
+    .bk-row__name strong { font-size: var(--text-sm); line-height: 1.25; }
+    .bk-row__name span { font-size: var(--text-xs); font-weight: var(--weight-semibold); color: var(--text-secondary); }
+    .bk-row__bake { font-family: var(--font-heading); font-size: 1.5rem; font-weight: 800; text-align: right; color: var(--color-sage); }
+    .bk-step { display: flex; align-items: center; }
+    .bk-step button { width: 44px; height: 44px; border: 1px solid var(--color-gray-300); background: var(--color-cream, #FBF7EF); color: var(--color-sage); font: inherit; font-size: 1.25rem; font-weight: 700; cursor: pointer; }
+    .bk-step button:first-child { border-radius: 10px 0 0 10px; }
+    .bk-step button:last-child { border-radius: 0 10px 10px 0; }
+    .bk-step button:disabled { color: var(--color-gray-300); cursor: default; }
+    .bk-step span { display: flex; align-items: center; justify-content: center; width: 36px; height: 44px; box-sizing: border-box; border-top: 1px solid var(--color-gray-300); border-bottom: 1px solid var(--color-gray-300); font-size: var(--text-sm); font-weight: 700; }
+    .bk-dough__top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2); }
+    .admin-section .bk-dough__top h3 { margin: 0; font-family: var(--font-heading); font-size: var(--text-lg); }
+    .bk-dough__top strong { color: var(--color-sage); }
+    .bk-amounts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: var(--space-3); }
+    .bk-amounts div { display: grid; gap: 2px; padding: 8px 4px; border-radius: 10px; background: var(--color-oat); text-align: center; }
+    .bk-amounts span { font-size: 11px; font-weight: 700; color: var(--text-secondary); }
+    .bk-amounts strong { font-size: var(--text-sm); }
+    .bk-formula { margin-top: var(--space-3); font-size: var(--text-sm); }
+    .bk-formula summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--text-secondary); font-weight: var(--weight-semibold); }
+    .bk-formula__fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); padding-top: var(--space-2); }
+    .bk-formula__fields label { display: grid; gap: 4px; font-size: var(--text-xs); font-weight: 700; color: var(--text-secondary); }
+    .bk-formula__fields input { min-height: 44px; padding: 0 10px; border: 1px solid var(--color-gray-300); border-radius: 10px; font: inherit; font-size: var(--text-base); }
+
     /* Traffic tab (src/js/traffic.js) */
     .tr-note { margin: 0 0 var(--space-3); font-size: var(--text-xs); font-weight: var(--weight-semibold); line-height: 1.4; color: var(--text-secondary); }
     .tr-live { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--color-success); vertical-align: 1px; }
@@ -457,7 +498,7 @@
     <section class="page-header">
       <div class="container">
         <h1 class="page-header__title">Admin Dashboard</h1>
-        <p class="page-header__desc">Today's market at a glance, pickups, site traffic, skip dates, announcements, news posts, product inventory, and weekly preorder summaries.</p>
+        <p class="page-header__desc">Today's market at a glance, pickups, the bake list, site traffic, skip dates, announcements, news posts, product inventory, and weekly preorder summaries.</p>
       </div>
     </section>
 
@@ -492,6 +533,7 @@
             <select id="admin-mobile-nav" class="form-input" data-no-dirty>
               <option value="today">Today</option>
               <option value="pickups">Pickups</option>
+              <option value="bake">Bake list</option>
               <option value="traffic">Traffic</option>
               <option value="skipDates">Skip Dates</option>
               <option value="announcements">Announcements</option>
@@ -505,6 +547,7 @@
           <nav class="admin-tabs" role="tablist" aria-label="Admin sections">
             <button role="tab" id="tab-today" aria-controls="panel-today" aria-selected="true" tabindex="0">Today</button>
             <button role="tab" id="tab-pickups" aria-controls="panel-pickups" aria-selected="false" tabindex="-1">Pickups</button>
+            <button role="tab" id="tab-bake" aria-controls="panel-bake" aria-selected="false" tabindex="-1">Bake list</button>
             <button role="tab" id="tab-traffic" aria-controls="panel-traffic" aria-selected="false" tabindex="-1">Traffic</button>
             <button role="tab" id="tab-skipDates" aria-controls="panel-skipDates" aria-selected="false" tabindex="-1">Skip Dates</button>
             <button role="tab" id="tab-announcements" aria-controls="panel-announcements" aria-selected="false" tabindex="-1">Announcements</button>
@@ -545,6 +588,23 @@
             <div id="cc-pickups-list" class="cc-list"></div>
           </div>
           </div><!-- /panel-pickups -->
+
+          <!-- Command Center: Bake list -->
+          <div role="tabpanel" id="panel-bake" aria-labelledby="tab-bake" class="hidden">
+          <div class="admin-section cc">
+            <div class="cc-head">
+              <div>
+                <h2 class="cc-title">Bake list</h2>
+                <p id="bk-sub" class="cc-sub">Next market</p>
+              </div>
+              <button type="button" class="btn btn--outline btn--sm" data-bk-print>Print</button>
+            </div>
+            <div id="bk-dates" class="cc-chips" role="group" aria-label="Market day"></div>
+            <p id="bk-status" class="cc-status" role="status">Loading the bake list&hellip;</p>
+            <div id="bk-error" class="form-error hidden" role="alert"></div>
+            <div id="bk-body" class="bk-body"></div>
+          </div>
+          </div><!-- /panel-bake -->
 
           <!-- Command Center: Traffic (Google Analytics) -->
           <div role="tabpanel" id="panel-traffic" aria-labelledby="tab-traffic" class="hidden">
