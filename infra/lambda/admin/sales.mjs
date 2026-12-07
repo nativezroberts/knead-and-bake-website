@@ -6,9 +6,9 @@
  * - A preorder counts once, on its pickup date, at its order total. A special-market
  *   order counts only once paid (checkout writes it before the card is charged).
  * - Paid online, its Square payment is skipped on the Square side (matched by payment id).
- * - Paid at the market table through Square POS: a POS sale with the same items, rung up
- *   within 15 minutes of the preorder being marked picked up or paid, is taken as that
- *   preorder's payment and skipped.
+ * - Paid in person through Square POS: a POS sale with the same items, rung up within
+ *   15 minutes of the preorder being marked paid or picked up (on any day), is taken as
+ *   that preorder's payment and skipped. The preorder still counts on its pickup day.
  * - Any other preorder left unpaid online is assumed paid in cash.
  * - Every other completed Square order is a walk-up sale.
  */
@@ -216,7 +216,9 @@ export function mergeSales({ preorders, squareOrders, catalogNames = [], fromYmd
     // Either moment can sit next to the POS sale: paid first and picked up later, or the reverse.
     const times = [o.paidAt, o.pickedUpAt].map(t => Date.parse(t || '')).filter(Number.isFinite);
     if (!times.length) continue;
-    const sig = `${o.pickupDate}#${itemsSignature(o.items)}`;
+    // Keyed by items only: a preorder can be paid the day before or collected late, so the
+    // handoff time, not the scheduled pickup day, decides the match.
+    const sig = itemsSignature(o.items);
     if (!handoffBySignature.has(sig)) handoffBySignature.set(sig, []);
     handoffBySignature.get(sig).push({ order: o, times });
   }
@@ -244,7 +246,7 @@ export function mergeSales({ preorders, squareOrders, catalogNames = [], fromYmd
     }
     const items = (so.line_items || []).map(li => ({ name: li.name || li.variation_name || 'Custom amount', qty: Math.round(Number(li.quantity) || 0) }));
     const closedAt = Date.parse(so.closed_at || so.created_at || '');
-    const candidates = handoffBySignature.get(`${date}#${itemsSignature(items)}`) || [];
+    const candidates = handoffBySignature.get(itemsSignature(items)) || [];
     let best = -1;
     let bestGap = Infinity;
     candidates.forEach((c, i) => {
