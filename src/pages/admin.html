@@ -381,6 +381,11 @@
     .cc-pick[aria-pressed="true"] { flex-direction: row; gap: 6px; background: var(--color-sage); color: var(--color-paper); }
     .cc-pick:disabled { opacity: 0.6; cursor: progress; }
     .cc-empty { padding: var(--space-6) 0; text-align: center; color: var(--text-secondary); }
+    /* Command Center sub-tabs: a second row under the main admin tabs */
+    .cc-subnav { margin-top: calc(-1 * var(--space-4)); padding: 6px; border-radius: 14px; background: var(--color-oat); border-bottom: none; }
+    .cc-subnav [role="tab"] { border-radius: 10px; }
+    .cc-subnav [role="tab"][aria-selected="true"] { background: var(--color-paper); }
+
     /* Bake list tab (src/js/bake-list.js) */
     .bk-body { display: grid; gap: var(--space-4); max-width: 760px; }
     .bk-hero .cc-big__label { font-size: var(--text-lg); }
@@ -577,32 +582,39 @@
           <div id="admin-mobile-nav-wrap">
             <label for="admin-mobile-nav" class="form-label">Section</label>
             <select id="admin-mobile-nav" class="form-input" data-no-dirty>
-              <option value="today">Today</option>
-              <option value="pickups">Pickups</option>
-              <option value="bake">Bake list</option>
-              <option value="sales">Sales</option>
-              <option value="traffic">Traffic</option>
+              <optgroup label="Command Center">
+                <option value="today">Today</option>
+                <option value="pickups">Orders</option>
+                <option value="bake">Bake list</option>
+                <option value="sales">Sales</option>
+                <option value="traffic">Traffic &amp; map</option>
+              </optgroup>
+              <optgroup label="Website">
               <option value="skipDates">Skip Dates</option>
               <option value="announcements">Announcements</option>
               <option value="news">News</option>
               <option value="inventory">Inventory</option>
               <option value="preorders">Preorders</option>
               <option value="specialMarkets">Special Markets</option>
+              </optgroup>
             </select>
           </div>
 
           <nav class="admin-tabs" role="tablist" aria-label="Admin sections">
-            <button role="tab" id="tab-today" aria-controls="panel-today" aria-selected="true" tabindex="0">Today</button>
-            <button role="tab" id="tab-pickups" aria-controls="panel-pickups" aria-selected="false" tabindex="-1">Pickups</button>
-            <button role="tab" id="tab-bake" aria-controls="panel-bake" aria-selected="false" tabindex="-1">Bake list</button>
-            <button role="tab" id="tab-sales" aria-controls="panel-sales" aria-selected="false" tabindex="-1">Sales</button>
-            <button role="tab" id="tab-traffic" aria-controls="panel-traffic" aria-selected="false" tabindex="-1">Traffic</button>
+            <button role="tab" id="tab-commandCenter" aria-controls="cc-subnav" aria-selected="true" tabindex="0">Command Center</button>
             <button role="tab" id="tab-skipDates" aria-controls="panel-skipDates" aria-selected="false" tabindex="-1">Skip Dates</button>
             <button role="tab" id="tab-announcements" aria-controls="panel-announcements" aria-selected="false" tabindex="-1">Announcements</button>
             <button role="tab" id="tab-news" aria-controls="panel-news" aria-selected="false" tabindex="-1">News</button>
             <button role="tab" id="tab-inventory" aria-controls="panel-inventory" aria-selected="false" tabindex="-1">Inventory</button>
             <button role="tab" id="tab-preorders" aria-controls="panel-preorders" aria-selected="false" tabindex="-1">Preorders</button>
             <button role="tab" id="tab-specialMarkets" aria-controls="panel-specialMarkets" aria-selected="false" tabindex="-1">&#9733; Special Markets</button>
+          </nav>
+          <nav id="cc-subnav" class="admin-tabs cc-subnav" role="tablist" aria-label="Command Center">
+            <button role="tab" id="tab-today" aria-controls="panel-today" aria-selected="true" tabindex="0">Today</button>
+            <button role="tab" id="tab-pickups" aria-controls="panel-pickups" aria-selected="false" tabindex="-1">Orders</button>
+            <button role="tab" id="tab-bake" aria-controls="panel-bake" aria-selected="false" tabindex="-1">Bake list</button>
+            <button role="tab" id="tab-sales" aria-controls="panel-sales" aria-selected="false" tabindex="-1">Sales</button>
+            <button role="tab" id="tab-traffic" aria-controls="panel-traffic" aria-selected="false" tabindex="-1">Traffic &amp; map</button>
           </nav>
 
           <!-- Command Center: Today -->
@@ -619,7 +631,7 @@
           <div class="admin-section cc">
             <div class="cc-head">
               <div>
-                <h2 class="cc-title">Pickups</h2>
+                <h2 class="cc-title">Orders</h2>
                 <p id="cc-pickups-sub" class="cc-sub">Pay at pickup &middot; noon cutoff</p>
               </div>
               <button type="button" class="btn btn--outline btn--sm" data-cc-refresh>Refresh</button>

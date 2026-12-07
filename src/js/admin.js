@@ -30,6 +30,9 @@ const TAB_KEYS = ['today', 'pickups', 'bake', 'sales', 'traffic', 'skipDates', '
 const TAB_STORAGE_KEY = 'admin_active_tab';
 // Command Center tabs reload on every visit so market-day numbers stay current.
 const LIVE_TABS = new Set(['today', 'pickups', 'bake', 'sales', 'traffic']);
+// The Command Center button in the main row opens these, shown as a second row of tabs.
+const CC_KEYS = ['today', 'pickups', 'bake', 'sales', 'traffic'];
+const CC_STORAGE_KEY = 'admin_cc_tab';
 const loadedTabs = new Set();
 let isDirty = false;
 
@@ -72,6 +75,17 @@ function activateTab(key, pushState = true) {
     panel.classList.toggle('hidden', !selected);
   });
 
+  const inCommandCenter = CC_KEYS.includes(key);
+  const ccTab = $('tab-commandCenter');
+  if (ccTab) {
+    ccTab.setAttribute('aria-selected', String(inCommandCenter));
+    ccTab.tabIndex = inCommandCenter ? 0 : -1;
+  }
+  $('cc-subnav')?.classList.toggle('hidden', !inCommandCenter);
+  if (inCommandCenter) {
+    try { localStorage.setItem(CC_STORAGE_KEY, key); } catch { /* fine */ }
+  }
+
   // Sync mobile select
   const mobileNav = document.getElementById('admin-mobile-nav');
   if (mobileNav) mobileNav.value = key;
@@ -105,44 +119,54 @@ function loadTabData(key) {
   }
 }
 
+// The key a tab button opens: Command Center opens its last-used sub-tab.
+function keyForTab(tab) {
+  const key = tab.id.replace('tab-', '');
+  if (key !== 'commandCenter') return key;
+  let last = null;
+  try { last = localStorage.getItem(CC_STORAGE_KEY); } catch { /* fine */ }
+  return CC_KEYS.includes(last) ? last : CC_KEYS[0];
+}
+
 function initTabs() {
-  const tablist = document.querySelector('[role="tablist"]');
-  if (!tablist) return;
+  const tablists = document.querySelectorAll('.admin-tabs[role="tablist"]');
+  if (!tablists.length) return;
 
-  tablist.addEventListener('click', (e) => {
-    const tab = e.target.closest('[role="tab"]');
-    if (!tab) return;
-    const key = tab.id.replace('tab-', '');
-    activateTab(key);
-    tab.focus();
-  });
-
-  tablist.addEventListener('keydown', (e) => {
-    const tab = e.target.closest('[role="tab"]');
-    if (!tab) return;
-    const idx = TAB_KEYS.indexOf(tab.id.replace('tab-', ''));
-    let newIdx = idx;
-
-    if (e.key === 'ArrowRight') newIdx = (idx + 1) % TAB_KEYS.length;
-    else if (e.key === 'ArrowLeft') newIdx = (idx - 1 + TAB_KEYS.length) % TAB_KEYS.length;
-    else if (e.key === 'Home') newIdx = 0;
-    else if (e.key === 'End') newIdx = TAB_KEYS.length - 1;
-    else return;
-
-    e.preventDefault();
-    const newTab = $(`tab-${TAB_KEYS[newIdx]}`);
-    newTab.focus();
-  });
-
-  // Enter/Space activate focused tab
-  tablist.addEventListener('keyup', (e) => {
-    if (e.key === 'Enter' || e.key === ' ') {
+  tablists.forEach((tablist) => {
+    tablist.addEventListener('click', (e) => {
       const tab = e.target.closest('[role="tab"]');
       if (!tab) return;
+      activateTab(keyForTab(tab));
+      tab.focus();
+    });
+
+    // Arrow keys move within this row of tabs
+    tablist.addEventListener('keydown', (e) => {
+      const tab = e.target.closest('[role="tab"]');
+      if (!tab) return;
+      const tabs = [...tablist.querySelectorAll('[role="tab"]')];
+      const idx = tabs.indexOf(tab);
+      let newIdx = idx;
+
+      if (e.key === 'ArrowRight') newIdx = (idx + 1) % tabs.length;
+      else if (e.key === 'ArrowLeft') newIdx = (idx - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'Home') newIdx = 0;
+      else if (e.key === 'End') newIdx = tabs.length - 1;
+      else return;
+
       e.preventDefault();
-      const key = tab.id.replace('tab-', '');
-      activateTab(key);
-    }
+      tabs[newIdx].focus();
+    });
+
+    // Enter/Space activate focused tab
+    tablist.addEventListener('keyup', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        const tab = e.target.closest('[role="tab"]');
+        if (!tab) return;
+        e.preventDefault();
+        activateTab(keyForTab(tab));
+      }
+    });
   });
 
   // Mobile select nav
