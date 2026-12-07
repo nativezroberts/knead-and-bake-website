@@ -210,8 +210,9 @@ export function mergeSales({ preorders, squareOrders, catalogNames = [], fromYmd
 
   // Preorders not paid online but handed over (or marked paid) at the market: candidates
   // for a POS sale with the same items rung up at about the same time.
+  // Any pickup date: a preorder for next Saturday can be paid at today's market.
   const handoffBySignature = new Map();
-  for (const o of active) {
+  for (const o of preorders.filter(counts)) {
     if (o.squarePaymentId && o.squarePaymentId !== 'unknown') continue;
     // Either moment can sit next to the POS sale: paid first and picked up later, or the reverse.
     const times = [o.paidAt, o.pickedUpAt].map(t => Date.parse(t || '')).filter(Number.isFinite);
