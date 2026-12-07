@@ -141,5 +141,6 @@ export async function getMarketInfo() {
     skipReason,
     skippedDate: skippedThisWeek ? formatMarketDate(rawNextSaturday) : '',
     skippedDateISO: skippedThisWeek ? rawNextSaturdayStr : '',
+    skipDates: skipDateStrings,
   };
 }
