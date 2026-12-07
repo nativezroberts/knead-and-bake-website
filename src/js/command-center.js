@@ -226,13 +226,11 @@ export function createCommandCenter({ authFetch, apiBase, showToast, openTab, on
     if (!ymd) throw new Error('Could not work out the next market date.');
     const followingYmd = addDaysYmd(ymd, 7);
 
-    const [orders, followingOrders, products, liveUsers] = await Promise.all([
+    const [orders, followingOrders, products] = await Promise.all([
       fetchOrdersFor(ymd),
       fetchOrdersFor(followingYmd),
       fetchProducts(),
-      fetchLiveUsers(),
     ]);
-    state.liveUsers = liveUsers;
 
     state.market = {
       ymd,
@@ -245,10 +243,22 @@ export function createCommandCenter({ authFetch, apiBase, showToast, openTab, on
     state.products = products;
   }
 
+  // Fetched on its own, so a slow or broken Analytics never holds up the orders.
+  async function refreshLiveUsers() {
+    state.liveUsers = await fetchLiveUsers();
+    const el = $('cc-today-live');
+    if (el) el.innerHTML = liveUsersHtml();
+  }
+
+  function liveUsersHtml() {
+    return state.liveUsers == null ? '' : ` · <span class="tr-live" aria-hidden="true"></span>${state.liveUsers} on site now`;
+  }
+
   // One load at a time, shared by both tabs; a silent reload keeps the current
   // screen until new data arrives.
   async function load({ silent = false } = {}) {
     if (state.loading) return state.loading;
+    refreshLiveUsers();
     const views = ['today', 'pickups'];
     const errorEls = views.map(v => $(`cc-${v}-error`)).filter(Boolean);
     const statusEls = views.map(v => $(`cc-${v}-status`)).filter(Boolean);
@@ -412,7 +422,7 @@ export function createCommandCenter({ authFetch, apiBase, showToast, openTab, on
       <div class="cc-head">
         <div>
           <h2 class="cc-title">Today</h2>
-          <p class="cc-sub">${escapeHtml(formatDay(toYmd(today)))}${onMarketDay ? ' · Market day' : ''}${state.liveUsers == null ? '' : ` · <span class="tr-live" aria-hidden="true"></span>${state.liveUsers} on site now`}</p>
+          <p class="cc-sub">${escapeHtml(formatDay(toYmd(today)))}${onMarketDay ? ' · Market day' : ''}<span id="cc-today-live">${liveUsersHtml()}</span></p>
         </div>
         <button type="button" class="btn btn--outline btn--sm" data-cc-refresh>Refresh</button>
       </div>

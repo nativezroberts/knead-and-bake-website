@@ -5,7 +5,7 @@
  */
 
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, QueryCommand, PutCommand, DeleteCommand, UpdateCommand, GetCommand, BatchWriteCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, QueryCommand, ScanCommand, PutCommand, DeleteCommand, UpdateCommand, GetCommand, BatchWriteCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 import { SESClient, SendEmailCommand } from '@aws-sdk/client-ses';
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -837,6 +837,29 @@ async function initProductInventory() {
 
 // ── Router ──
 // Weekly preorder summary and email
+// Orders with a createdAt between two dates (YYYY-MM-DD strings, inclusive), for the Traffic tab.
+// A scan, not the pickup-date index: a pickup can be weeks after the order (skipped weeks, special markets).
+async function scanOrdersCreated(fromYmd, toYmd) {
+  if (!ORDERS_TABLE) {
+    throw new Error('Orders table is not configured.');
+  }
+  const orders = [];
+  let lastEvaluatedKey;
+  do {
+    const result = await ddb.send(new ScanCommand({
+      TableName: ORDERS_TABLE,
+      FilterExpression: 'createdAt BETWEEN :from AND :to AND attribute_exists(pickupDate)',
+      ProjectionExpression: 'createdAt, #status',
+      ExpressionAttributeNames: { '#status': 'status' },
+      ExpressionAttributeValues: { ':from': fromYmd, ':to': toYmd },
+      ExclusiveStartKey: lastEvaluatedKey,
+    }));
+    orders.push(...(result.Items || []));
+    lastEvaluatedKey = result.LastEvaluatedKey;
+  } while (lastEvaluatedKey);
+  return orders;
+}
+
 async function queryOrdersByPickupDate(pickupDate) {
   if (!ORDERS_TABLE) {
     throw new Error('Orders table is not configured.');
@@ -1628,7 +1651,7 @@ export async function handler(event) {
   // Preorder summary
   // Google Analytics for the Traffic tab
   if (path === '/api/admin/analytics' && method === 'GET') {
-    return getAnalytics(event.queryStringParameters || {}, { response, queryOrdersByPickupDate });
+    return getAnalytics(event.queryStringParameters || {}, { response, scanOrdersCreated });
   }
 
   if (path === '/api/admin/preorders/summary' && method === 'GET') {

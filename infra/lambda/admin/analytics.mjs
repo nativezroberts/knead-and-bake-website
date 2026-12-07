@@ -20,7 +20,7 @@ const REALTIME_TTL_MS = 60 * 1000;
 const MIN_REFRESH_MS = 60 * 1000;
 const FETCH_TIMEOUT_MS = 6000;
 // Orders are queried by pickup date; a preorder is picked up within two weeks of being placed.
-const PICKUP_LOOKAHEAD_DAYS = 14;
+const INACTIVE_STATUSES = new Set(['CANCELLED', 'REJECTED']);
 
 const ssm = new SSMClient({});
 let keyCache = null;
@@ -165,20 +165,15 @@ function addDaysYmd(ymd, days) {
 }
 
 // Orders placed (createdAt, Central time) from startYmd to endYmd, cancelled ones excluded.
-async function countOrdersPlaced(startYmd, endYmd, queryOrdersByPickupDate) {
-  const lastPickup = addDaysYmd(endYmd, PICKUP_LOOKAHEAD_DAYS);
-  const dates = [];
-  for (let d = startYmd; d <= lastPickup; d = addDaysYmd(d, 1)) dates.push(d);
-  let count = 0;
-  for (let i = 0; i < dates.length; i += 10) {
-    const batches = await Promise.all(dates.slice(i, i + 10).map(d => queryOrdersByPickupDate(d)));
-    for (const order of batches.flat()) {
-      if (String(order.status || '').toUpperCase() === 'CANCELLED' || !order.createdAt) continue;
-      const placed = centralYmd(new Date(order.createdAt));
-      if (placed >= startYmd && placed <= endYmd) count++;
-    }
-  }
-  return count;
+// Orders placed in the period (Central time), whatever their pickup date. Cancelled and rejected ones are left out.
+async function countOrdersPlaced(startYmd, endYmd, scanOrdersCreated) {
+  // createdAt is UTC, so scan a day either side and keep the exact Central-time days here.
+  const orders = await scanOrdersCreated(addDaysYmd(startYmd, -1), addDaysYmd(endYmd, 2));
+  return orders.filter((order) => {
+    if (!order.createdAt || INACTIVE_STATUSES.has(String(order.status || '').toUpperCase())) return false;
+    const placed = centralYmd(new Date(order.createdAt));
+    return placed >= startYmd && placed <= endYmd;
+  }).length;
 }
 
 async function realtimeUsers() {
@@ -186,7 +181,7 @@ async function realtimeUsers() {
   return num(data.rows?.[0]?.metricValues?.[0]?.value);
 }
 
-async function buildReport(days, queryOrdersByPickupDate) {
+async function buildReport(days, scanOrdersCreated) {
   const current = { startDate: `${days - 1}daysAgo`, endDate: 'today' };
   const previous = { startDate: `${days * 2 - 1}daysAgo`, endDate: `${days}daysAgo` };
   const byMetricDesc = (name) => [{ metric: { metricName: name }, desc: true }];
@@ -213,7 +208,7 @@ async function buildReport(days, queryOrdersByPickupDate) {
       ],
     }),
     realtimeUsers(),
-    countOrdersPlaced(startYmd, endYmd, queryOrdersByPickupDate),
+    countOrdersPlaced(startYmd, endYmd, scanOrdersCreated),
   ]);
 
   const [totalsR, devicesR, sourcesR, citiesR, pagesR] = first.reports || [];
@@ -264,7 +259,7 @@ async function cached(key, ttl, refresh, build) {
  * GET /api/admin/analytics?range=7d|30d|90d[&refresh=1]  or  ?view=realtime
  * Setup problems come back as 200 { connected: false, problem } so the tab can explain them.
  */
-export async function getAnalytics(query = {}, { response, queryOrdersByPickupDate }) {
+export async function getAnalytics(query = {}, { response, scanOrdersCreated }) {
   if (!PROPERTY_ID) {
     return response(200, { connected: false, problem: 'GA4_PROPERTY_ID is not set on the admin function.' });
   }
@@ -277,7 +272,7 @@ export async function getAnalytics(query = {}, { response, queryOrdersByPickupDa
       return response(200, data);
     }
     const range = RANGES[query.range] ? query.range : '30d';
-    const data = await cached(`report:${range}`, REPORT_TTL_MS, refresh, () => buildReport(RANGES[range], queryOrdersByPickupDate));
+    const data = await cached(`report:${range}`, REPORT_TTL_MS, refresh, () => buildReport(RANGES[range], scanOrdersCreated));
     return response(200, data);
   } catch (err) {
     if (err instanceof SetupError) {
