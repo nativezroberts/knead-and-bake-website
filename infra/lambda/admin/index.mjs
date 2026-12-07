@@ -861,7 +861,8 @@ async function scanOrdersCreated(fromYmd, toYmd) {
   return orders;
 }
 
-// Orders picked up between two dates (YYYY-MM-DD, inclusive), for the Sales tab.
+// For the Sales tab: orders picked up between two dates (YYYY-MM-DD, inclusive), plus any
+// order paid online whatever its pickup date, so its Square payment is never taken for a walk-up.
 async function scanOrdersByPickup(fromYmd, toYmd) {
   if (!ORDERS_TABLE) {
     throw new Error('Orders table is not configured.');
@@ -871,8 +872,8 @@ async function scanOrdersByPickup(fromYmd, toYmd) {
   do {
     const result = await ddb.send(new ScanCommand({
       TableName: ORDERS_TABLE,
-      FilterExpression: 'pickupDate BETWEEN :from AND :to',
-      ProjectionExpression: 'orderId, pickupDate, #status, orderType, squarePaymentId, phone, email, items, totalCents, pickedUpAt, paidAt',
+      FilterExpression: 'pickupDate BETWEEN :from AND :to OR attribute_exists(squarePaymentId)',
+      ProjectionExpression: 'orderId, pickupDate, #status, orderType, paymentStatus, squarePaymentId, phone, email, items, totalCents, pickedUpAt, paidAt',
       ExpressionAttributeNames: { '#status': 'status' },
       ExpressionAttributeValues: { ':from': fromYmd, ':to': toYmd },
       ExclusiveStartKey: lastEvaluatedKey,

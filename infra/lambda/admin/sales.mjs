@@ -3,7 +3,8 @@
  * website preorders (DynamoDB) merged with completed Square orders.
  *
  * Counting rules (from how the market runs):
- * - A preorder counts once, on its pickup date, at its order total.
+ * - A preorder counts once, on its pickup date, at its order total. A special-market
+ *   order counts only once paid (checkout writes it before the card is charged).
  * - Paid online, its Square payment is skipped on the Square side (matched by payment id).
  * - Paid at the market table through Square POS: a POS sale with the same items, rung up
  *   within 15 minutes of the preorder being marked picked up or paid, is taken as that
@@ -200,8 +201,12 @@ export function mergeSales({ preorders, squareOrders, catalogNames = [], fromYmd
   const display = (name) => nameByKey.get(productKey(name)) || String(name || 'Unnamed item').trim();
   const inRange = (ymd) => ymd >= fromYmd && ymd <= toYmd;
 
-  const active = preorders.filter(o => inRange(o.pickupDate) && !INACTIVE_STATUSES.has(String(o.status || '').toUpperCase()));
-  const onlinePaymentIds = new Set(active.map(o => o.squarePaymentId).filter(id => id && id !== 'unknown'));
+  const counts = (o) => !INACTIVE_STATUSES.has(String(o.status || '').toUpperCase())
+    && (o.orderType !== 'SPECIAL' || String(o.paymentStatus || '').toUpperCase() === 'PAID');
+  const active = preorders.filter(o => inRange(o.pickupDate) && counts(o));
+  // Every online preorder payment, whatever its pickup date: a payment taken this week for
+  // next Saturday is a preorder, not a walk-up, in every report.
+  const onlinePaymentIds = new Set(preorders.map(o => o.squarePaymentId).filter(id => id && id !== 'unknown'));
 
   // Preorders not paid online but handed over (or marked paid) at the market: candidates
   // for a POS sale with the same items rung up at about the same time.
@@ -306,6 +311,7 @@ async function build(fromYmd, toYmd, { scanOrdersByPickup, listCatalogNames }) {
     pickupDate: o.pickupDate,
     status: o.status,
     orderType: o.orderType || '',
+    paymentStatus: o.paymentStatus || '',
     squarePaymentId: o.squarePaymentId || '',
     phone: o.phone || '',
     email: o.email || '',
