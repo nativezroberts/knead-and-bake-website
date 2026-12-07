@@ -188,8 +188,18 @@ function refundedCents(order) {
   return (order.refunds || []).filter(r => r.status !== 'REJECTED' && r.status !== 'FAILED').reduce((n, r) => n + money(r.amount_money), 0);
 }
 
+// Same products and quantities, however the lines are split.
 function itemsSignature(items) {
-  return items.map(i => `${productKey(i.name)}×${i.qty}`).sort().join('|');
+  const qty = new Map();
+  for (const i of items) qty.set(productKey(i.name), (qty.get(productKey(i.name)) || 0) + i.qty);
+  return [...qty].map(([key, n]) => `${key}×${n}`).sort().join('|');
+}
+
+// What the order brought in. An exchange carries returns: its net amount (sales minus
+// returns) is the change; otherwise the total less any refunds.
+export function orderNetCents(order) {
+  if ((order.returns || []).length && order.net_amounts?.total_money) return money(order.net_amounts.total_money);
+  return money(order.total_money) - refundedCents(order);
 }
 
 /**
@@ -261,7 +271,7 @@ export function mergeSales({ preorders, squareOrders, catalogNames = [], fromYmd
       paidBy.set(candidates[best].order.orderId, 'card at pickup');
       continue;
     }
-    const totalCents = money(so.total_money) - refundedCents(so);
+    const totalCents = orderNetCents(so);
     const lines = so.line_items || [];
     const lineSum = lines.reduce((n, li) => n + money(li.total_money), 0);
     for (const li of lines) {
