@@ -158,7 +158,7 @@ export class ApiStack extends cdk.Stack {
       runtime: lambda.Runtime.NODEJS_22_X,
       handler: 'index.handler',
       code: lambda.Code.fromAsset(path.join(__dirname, '..', 'lambda', 'admin')),
-      memorySize: 256,
+      memorySize: 1024, // the sales report reads years of Square orders; at 256 MB it timed out
       // Room for the Sales tab's Square history (fetched a month at a time); API Gateway allows 30 s.
       timeout: cdk.Duration.seconds(20),
       environment: {

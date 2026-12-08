@@ -25,14 +25,18 @@ const TZ = 'America/Chicago';
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const MIN_REFRESH_MS = 60 * 1000;
 const FETCH_TIMEOUT_MS = 7000;
-const WINDOW_CONCURRENCY = 4;
+const WINDOW_CONCURRENCY = 8;
 const INACTIVE_STATUSES = new Set(['CANCELLED', 'REJECTED']);
 const HANDOFF_MATCH_MS = 15 * 60 * 1000;
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 
 class SetupError extends Error {}
 
-export const centralYmd = (date) => new Date(date).toLocaleDateString('en-CA', { timeZone: TZ });
+// Built once: making a formatter per order is slow over years of orders.
+const YMD_FORMAT = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
+const HOUR_FORMAT = new Intl.DateTimeFormat('en-US', { timeZone: TZ, hour: 'numeric', hourCycle: 'h23' });
+export const centralYmd = (date) => YMD_FORMAT.format(new Date(date));
+const centralHour = (date) => Number(HOUR_FORMAT.format(new Date(date)));
 
 export function addDaysYmd(ymd, days) {
   const d = new Date(`${ymd}T12:00:00Z`);
@@ -40,15 +44,25 @@ export function addDaysYmd(ymd, days) {
   return d.toISOString().slice(0, 10);
 }
 
+// The same product under another name in Square: renamed over time, or never named like the website.
+const SAME_PRODUCT = {
+  plain: 'classic plain',
+  'garlic rosemary': 'roasted garlic olive rosemary',
+  'garlic rosemary olive': 'roasted garlic olive rosemary',
+  'active starter': 'starter',
+  monkey: '9x13 monkey',
+};
+
 /** Name key that lines up Square item names with website product names. */
 export function productKey(name) {
-  return String(name || '')
+  const key = String(name || '')
     .normalize('NFD').replace(/[̀-ͯ]/g, '')
     .toLowerCase()
     .replace(/\(.*?\)/g, ' ')
     .replace(/\bsourdough\b|\bloaf\b|\bbread\b/g, ' ')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
+  return SAME_PRODUCT[key] || key;
 }
 
 // ── Square ──
@@ -129,6 +143,25 @@ async function locationIds() {
   return [locationId];
 }
 
+// Only the fields the report uses, so years of orders stay small in memory.
+function slimOrder(o) {
+  const line = (li) => ({ name: li.name, variation_name: li.variation_name, quantity: li.quantity, total_money: li.total_money });
+  return {
+    id: o.id,
+    closed_at: o.closed_at,
+    created_at: o.created_at,
+    total_money: o.total_money,
+    total_discount_money: o.total_discount_money,
+    net_amounts: o.net_amounts && { total_money: o.net_amounts.total_money },
+    return_amounts: o.return_amounts && { total_money: o.return_amounts.total_money, discount_money: o.return_amounts.discount_money },
+    line_items: o.line_items?.map(line),
+    returns: o.returns?.map(r => ({ source_order_id: r.source_order_id, return_line_items: r.return_line_items?.map(line) })),
+    refunds: o.refunds?.map(r => ({ status: r.status, amount_money: r.amount_money, tender_id: r.tender_id })),
+    tenders: o.tenders?.map(t => ({ id: t.id, payment_id: t.payment_id, type: t.type, amount_money: t.amount_money })),
+    discounts: o.discounts?.map(d => ({ name: d.name, applied_money: d.applied_money })),
+  };
+}
+
 /** Completed Square orders closed in [startIso, endIso). One cursor walk per window. */
 async function searchOrders(locations, startIso, endIso) {
   const orders = [];
@@ -146,7 +179,7 @@ async function searchOrders(locations, startIso, endIso) {
         sort: { sort_field: 'CLOSED_AT', sort_order: 'ASC' },
       },
     });
-    orders.push(...(data.orders || []));
+    orders.push(...(data.orders || []).map(slimOrder));
     cursor = data.cursor;
   } while (cursor);
   return orders;
@@ -212,7 +245,18 @@ export function allocate(cents, weights) {
  */
 export function mergeSales({ preorders, squareOrders, catalogNames = [], fromYmd, toYmd }) {
   const nameByKey = new Map(catalogNames.map(n => [productKey(n), n]));
-  const display = (name) => nameByKey.get(productKey(name)) || String(name || 'Custom amount').trim();
+  const seenNames = new Map([['9x13 monkey', '9x13 Monkey Bread']]); // Square-only products
+  const display = (name) => {
+    const key = productKey(name);
+    if (nameByKey.has(key)) return nameByKey.get(key);
+    if (key && !seenNames.has(key)) seenNames.set(key, String(name).trim());
+    return seenNames.get(key) || 'Custom amount';
+  };
+  const productIds = new Map(); // product name -> index, to keep per-order product lists small
+  const productId = (name) => {
+    if (!productIds.has(name)) productIds.set(name, productIds.size);
+    return productIds.get(name);
+  };
   const byPaymentId = new Map(preorders.filter(o => o.squarePaymentId && o.squarePaymentId !== 'unknown').map(o => [o.squarePaymentId, o]));
 
   // Month windows can overlap at the edges; an order must never count twice.
@@ -239,6 +283,7 @@ export function mergeSales({ preorders, squareOrders, catalogNames = [], fromYmd
     rows.set(key, row);
   };
   const orders = [];
+  const discounts = new Map(); // date|name -> { date, name, cents }
   const unmatched = new Map();
 
   for (const so of unique) {
@@ -276,12 +321,41 @@ export function mergeSales({ preorders, squareOrders, catalogNames = [], fromYmd
     const who = preorder ? String(preorder.phone || '').replace(/\D/g, '').slice(-10) || String(preorder.email || '').trim().toLowerCase() : '';
     // A short one-way key, so the page can count repeat customers for any date range without contact details.
     const customer = who ? createHash('sha256').update(who).digest('hex').slice(0, 12) : '';
-    orders.push({ date, channel, cents, isSale, ...(customer ? { customer } : {}) });
+    const bought = preorder
+      ? preorder.items.map(i => ({ name: i.name, qty: i.qty }))
+      : (so.line_items || []).map(li => ({ name: li.name, qty: quantity(li) }));
+    for (const d of so.discounts || []) {
+      const name = String(d.name || 'Other discount').trim();
+      const entry = discounts.get(`${date}|${name}`) || { date, name, cents: 0 };
+      entry.cents += money(d.applied_money);
+      discounts.set(`${date}|${name}`, entry);
+    }
+    // Zeros are left out: years of history go over the wire.
+    const extras = {
+      discount: money(so.total_discount_money) - money(so.return_amounts?.discount_money),
+      returned: money(so.return_amounts?.total_money),
+      cash: (so.tenders || []).filter(t => t.type === 'CASH').reduce((n, t) => n + money(t.amount_money), 0),
+      customer,
+    };
+    orders.push({
+      date,
+      channel,
+      cents,
+      isSale,
+      ...Object.fromEntries(Object.entries(extras).filter(([, v]) => v)),
+      ...(isSale ? {
+        hour: centralHour(so.closed_at || so.created_at),
+        items: bought.reduce((n, i) => n + i.qty, 0),
+        products: [...new Set(bought.filter(i => i.name).map(i => productId(display(i.name))))],
+      } : {}),
+    });
   }
 
   return {
     rows: [...rows.values()].sort((a, b) => a.date.localeCompare(b.date) || a.channel.localeCompare(b.channel) || b.cents - a.cents),
     orders,
+    productNames: [...productIds.keys()],
+    discounts: [...discounts.values()],
     unmatchedSquareItems: [...unmatched.entries()].sort((a, b) => b[1] - a[1]).slice(0, 20).map(([name, count]) => ({ name, count })),
   };
 }

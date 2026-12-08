@@ -1,5 +1,5 @@
 /**
- * Small SVG line charts for the Traffic tab. No library.
+ * Small SVG line charts for the Traffic and Sales tabs. No library.
  * Each chart redraws at its real pixel width and has a crosshair tooltip
  * (pointer, touch, or arrow keys when focused).
  */
@@ -46,9 +46,10 @@ function tickIndexes(dates, plotWidth) {
 /**
  * series: [{ name, color, values, muted?, dates? }], first one drawn on top.
  * The last day is today, so its tooltip says "so far".
+ * A null value leaves a gap. Pass labels (one per point) to plot something other than days, and format to show values another way.
  */
-export function lineChart(host, { dates, series, label, height = 200 }) {
-  const n = dates.length;
+export function lineChart(host, { dates, labels, series, label, height = 200, format = v => v.toLocaleString('en-US'), formatAxis = format }) {
+  const n = (labels || dates).length;
   const { step, top } = niceScale(Math.max(0, ...series.flatMap(s => s.values)));
   const tip = html('div', 'tr-tip');
   tip.hidden = true;
@@ -59,7 +60,7 @@ export function lineChart(host, { dates, series, label, height = 200 }) {
   host.style.height = `${height}px`;
   host.tabIndex = 0;
   host.setAttribute('role', 'group');
-  host.setAttribute('aria-label', `${label}. Use the left and right arrow keys to read each day.`);
+  host.setAttribute('aria-label', `${label}. Use the left and right arrow keys to read each ${labels ? 'point' : 'day'}.`);
   tip.setAttribute('role', 'status');
 
   function draw() {
@@ -74,20 +75,27 @@ export function lineChart(host, { dates, series, label, height = 200 }) {
     for (let v = 0; v <= top; v += step) {
       root.append(
         svg('line', { x1: PAD.left, x2: width - PAD.right, y1: y(v), y2: y(v), class: 'tr-gridline' }),
-        svg('text', { x: PAD.left - 6, y: y(v) + 4, 'text-anchor': 'end', class: 'tr-axis' }, v.toLocaleString('en-US')),
+        svg('text', { x: PAD.left - 6, y: y(v) + 4, 'text-anchor': 'end', class: 'tr-axis' }, formatAxis(v)),
       );
     }
-    for (const i of tickIndexes(dates, plotW)) {
+    const every = Math.ceil(n / Math.max(1, Math.floor(plotW / 52)));
+    const ticks = labels ? labels.map((l, i) => i).filter(i => i % every === 0) : tickIndexes(dates, plotW);
+    for (const i of ticks) {
       // Keep the first and last labels inside the chart.
       const anchor = x(i) > width - 24 ? 'end' : 'middle';
-      root.append(svg('text', { x: anchor === 'end' ? width - 2 : x(i), y: height - 5, 'text-anchor': anchor, class: 'tr-axis' }, formatDay(dates[i])));
+      root.append(svg('text', { x: anchor === 'end' ? width - 2 : x(i), y: height - 5, 'text-anchor': anchor, class: 'tr-axis' }, labels ? labels[i] : formatDay(dates[i])));
     }
     for (const s of [...series].reverse()) {
-      const points = s.values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`);
+      const runs = [[]]; // unbroken stretches of the line
+      s.values.forEach((v, i) => {
+        if (v == null) runs.push([]);
+        else runs[runs.length - 1].push(`${x(i).toFixed(1)},${y(v).toFixed(1)}`);
+      });
+      const points = runs.flat();
       if (series.length === 1 || (series[1].muted && !s.muted)) {
         root.append(svg('polygon', { points: `${x(0)},${y(0)} ${points.join(' ')} ${x(n - 1)},${y(0)}`, fill: s.color, opacity: 0.1 }));
       }
-      root.append(svg('polyline', { points: points.join(' '), fill: 'none', stroke: s.color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+      for (const run of runs.filter(r => r.length)) root.append(svg('polyline', { points: run.join(' '), fill: 'none', stroke: s.color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
     }
     const cursor = svg('g', { visibility: 'hidden' });
     const line = svg('line', { y1: PAD.top, y2: PAD.top + plotH, class: 'tr-crosshair' });
@@ -109,16 +117,17 @@ export function lineChart(host, { dates, series, label, height = 200 }) {
     line.setAttribute('x2', px);
     series.forEach((s, k) => {
       dots[k].setAttribute('cx', px);
-      dots[k].setAttribute('cy', y(s.values[active]));
+      dots[k].setAttribute('cy', y(s.values[active] ?? 0));
+      dots[k].setAttribute('visibility', s.values[active] == null ? 'hidden' : 'inherit');
     });
     cursor.setAttribute('visibility', 'visible');
 
-    tip.replaceChildren(html('div', 'tr-tip__day', `${formatDay(dates[active], true)}${active === n - 1 ? ' (so far)' : ''}`));
+    tip.replaceChildren(html('div', 'tr-tip__day', labels ? labels[active] : `${formatDay(dates[active], true)}${active === n - 1 ? ' (so far)' : ''}`));
     for (const s of series) {
       const row = html('div', 'tr-tip__row');
       const key = html('span', 'tr-key');
       key.style.background = s.color;
-      row.append(key, html('strong', '', s.values[active].toLocaleString('en-US')), html('span', '', s.dates ? formatDay(s.dates[active], true) : s.name));
+      row.append(key, html('strong', '', s.values[active] == null ? '–' : format(s.values[active])), html('span', '', s.dates ? formatDay(s.dates[active], true) : s.name));
       tip.append(row);
     }
     tip.hidden = false;
