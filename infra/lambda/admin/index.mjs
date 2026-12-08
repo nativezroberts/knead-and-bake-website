@@ -861,12 +861,11 @@ async function scanOrdersCreated(fromYmd, toYmd) {
   return orders;
 }
 
-const SALES_SCAN_FIELDS = ['orderId', 'pickupDate', 'status', 'orderType', 'paymentStatus', 'squarePaymentId', 'phone', 'email', 'items', 'totalCents', 'pickedUpAt', 'paidAt'];
+const SALES_SCAN_FIELDS = ['pickupDate', 'status', 'paidAt', 'pickedUpAt', 'orderType', 'squarePaymentId', 'phone', 'email', 'items', 'totalCents', 'processingFeeCents'];
 
-// For the Sales tab: orders picked up between two dates (YYYY-MM-DD, inclusive), plus any
-// order paid online or handed over, whatever its pickup date, so its Square payment is
-// never taken for a walk-up.
-async function scanOrdersByPickup(fromYmd, toYmd) {
+// For the Sales tab: every preorder prepaid online, to label its Square payment, plus orders
+// picked up between two dates (YYYY-MM-DD, inclusive) for the assumed-cash tile.
+async function scanSalesOrders(fromYmd, toYmd) {
   if (!ORDERS_TABLE) {
     throw new Error('Orders table is not configured.');
   }
@@ -875,7 +874,7 @@ async function scanOrdersByPickup(fromYmd, toYmd) {
   do {
     const result = await ddb.send(new ScanCommand({
       TableName: ORDERS_TABLE,
-      FilterExpression: '#pickupDate BETWEEN :from AND :to OR attribute_exists(#squarePaymentId) OR attribute_exists(#paidAt) OR attribute_exists(#pickedUpAt)',
+      FilterExpression: 'attribute_exists(#squarePaymentId) OR #pickupDate BETWEEN :from AND :to',
       // Every name aliased: ITEMS and STATUS are DynamoDB reserved words.
       ProjectionExpression: SALES_SCAN_FIELDS.map(f => `#${f}`).join(', '),
       ExpressionAttributeNames: Object.fromEntries(SALES_SCAN_FIELDS.map(f => [`#${f}`, f])),
@@ -1682,9 +1681,9 @@ export async function handler(event) {
   }
 
   // Preorder summary
-  // Preorders + Square sales for the Sales tab
+  // Square sales for the Sales tab
   if (path === '/api/admin/sales' && method === 'GET') {
-    return getSales(event.queryStringParameters || {}, { response, scanOrdersByPickup, listCatalogNames });
+    return getSales(event.queryStringParameters || {}, { response, scanSalesOrders, listCatalogNames });
   }
 
   // Google Analytics for the Traffic tab
