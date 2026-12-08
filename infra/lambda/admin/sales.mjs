@@ -1,16 +1,15 @@
 /**
- * GET /api/admin/sales — one sales dataset for the Sales & products tab:
- * website preorders (DynamoDB) merged with completed Square orders.
+ * GET /api/admin/sales: sales for the Sales & products tab. Square is the only source of revenue.
  *
- * Counting rules (from how the market runs):
- * - A preorder counts once, on its pickup date, at its order total. A special-market
- *   order counts only once paid (checkout writes it before the card is charged).
- * - Paid online, its Square payment is skipped on the Square side (matched by payment id).
- * - Paid in person through Square POS: a POS sale with the same items, rung up within
- *   15 minutes of the preorder being marked paid or picked up (on any day), is taken as
- *   that preorder's payment and skipped. The preorder still counts on its pickup day.
- * - Any other preorder left unpaid online is assumed paid in cash.
- * - Every other completed Square order is a walk-up sale.
+ * Counting rules:
+ * - Every completed Square order counts once, at Square's net amount, on the day Square closed it.
+ *   Totals therefore match Square.
+ * - An order paid by a website preorder's online payment (matched by payment id) is labelled
+ *   'preorder' or 'special', and takes its products from the preorder: Square only has a custom amount.
+ * - Everything else is 'walkup', including preorders paid at pickup through Square.
+ * - Preorders that weren't prepaid online add nothing to sales. The ones with no Square sale to
+ *   match are returned apart, as assumedCash, for one tile that stays out of every total.
+ * - A refund is its own negative Square order. It counts on the refund day, under the original sale's channel.
  */
 
 import { SSMClient, GetParameterCommand } from '@aws-sdk/client-ssm';
@@ -28,8 +27,8 @@ const MIN_REFRESH_MS = 60 * 1000;
 const FETCH_TIMEOUT_MS = 7000;
 const WINDOW_CONCURRENCY = 4;
 const INACTIVE_STATUSES = new Set(['CANCELLED', 'REJECTED']);
-const YMD = /^\d{4}-\d{2}-\d{2}$/;
 const HANDOFF_MATCH_MS = 15 * 60 * 1000;
+const YMD = /^\d{4}-\d{2}-\d{2}$/;
 
 class SetupError extends Error {}
 
@@ -182,10 +181,109 @@ async function squareOrders(fromYmd, toYmd) {
 
 // ── Merge ──
 
+const FEE_LABEL = 'Online card fee';
 const money = (m) => Number(m?.amount) || 0;
+const quantity = (li) => Math.round(Number(li.quantity) || 0);
 
-function refundedCents(order) {
-  return (order.refunds || []).filter(r => r.status !== 'REJECTED' && r.status !== 'FAILED').reduce((n, r) => n + money(r.amount_money), 0);
+// What the order brought in: sales minus returns, as Square reports it.
+export function orderNetCents(order) {
+  if (order.net_amounts?.total_money) return money(order.net_amounts.total_money);
+  const refunded = (order.refunds || []).filter(r => r.status !== 'REJECTED' && r.status !== 'FAILED').reduce((n, r) => n + money(r.amount_money), 0);
+  return money(order.total_money) - refunded;
+}
+
+/** Split cents by weight; the parts always add up to exactly cents. */
+export function allocate(cents, weights) {
+  const total = weights.reduce((a, b) => a + b, 0);
+  let usedWeight = 0;
+  let usedCents = 0;
+  return weights.map((w, i) => {
+    usedWeight += total ? w : 1;
+    const upTo = i === weights.length - 1 ? cents : Math.round((cents * usedWeight) / (total || weights.length));
+    const part = upTo - usedCents;
+    usedCents = upTo;
+    return part;
+  });
+}
+
+/**
+ * Square orders as rows of { date, channel, product, qty, cents } plus per-order records
+ * for counts. Pure, so it can be tested without AWS.
+ */
+export function mergeSales({ preorders, squareOrders, catalogNames = [], fromYmd, toYmd }) {
+  const nameByKey = new Map(catalogNames.map(n => [productKey(n), n]));
+  const display = (name) => nameByKey.get(productKey(name)) || String(name || 'Custom amount').trim();
+  const byPaymentId = new Map(preorders.filter(o => o.squarePaymentId && o.squarePaymentId !== 'unknown').map(o => [o.squarePaymentId, o]));
+
+  // Month windows can overlap at the edges; an order must never count twice.
+  const unique = [...new Map(squareOrders.map(o => [o.id, o])).values()];
+  const preorderByTender = (o) => (o.tenders || []).flatMap(t => [t.payment_id, t.id]).map(id => byPaymentId.get(id)).find(Boolean);
+  const preorderBySquareId = new Map(unique.map(o => [o.id, preorderByTender(o)]));
+  // A refund has no tenders of its own: follow it to the original order, or to the payment it refunds.
+  const preorderFor = (o) => preorderBySquareId.get(o.id)
+    || (o.returns || []).map(r => preorderBySquareId.get(r.source_order_id)).find(Boolean)
+    || (o.refunds || []).map(r => byPaymentId.get(r.tender_id)).find(Boolean);
+  const refundedBySource = new Map();
+  for (const o of unique) {
+    const source = (o.returns || []).map(r => r.source_order_id).find(Boolean);
+    if (source && source !== o.id) refundedBySource.set(source, (refundedBySource.get(source) || 0) - orderNetCents(o));
+  }
+
+  const rows = new Map(); // date|channel|product -> row
+  const add = (date, channel, product, qty, cents) => {
+    if (!qty && !cents) return;
+    const key = `${date}|${channel}|${product}`;
+    const row = rows.get(key) || { date, channel, product, qty: 0, cents: 0 };
+    row.qty += qty;
+    row.cents += cents;
+    rows.set(key, row);
+  };
+  const orders = [];
+  const unmatched = new Map();
+
+  for (const so of unique) {
+    const date = centralYmd(so.closed_at || so.created_at);
+    if (date < fromYmd || date > toYmd) continue;
+    const cents = orderNetCents(so);
+    const preorder = preorderFor(so);
+    const channel = !preorder ? 'walkup' : preorder.orderType === 'SPECIAL' ? 'special' : 'preorder';
+
+    if (preorder) {
+      const paid = preorder.totalCents + preorder.feeCents;
+      const sign = Math.abs(cents) >= paid ? Math.sign(cents) : cents > 0 ? 1 : 0; // a partial refund returns money, not loaves
+      const fee = Math.abs(cents) >= paid ? Math.sign(cents) * preorder.feeCents : 0;
+      add(date, channel, FEE_LABEL, 0, fee);
+      const parts = allocate(cents - fee, preorder.items.map(i => i.price * i.qty));
+      preorder.items.forEach((i, n) => add(date, channel, display(i.name), sign * i.qty, parts[n]));
+      if (!preorder.items.length) add(date, channel, 'Custom amount', 0, cents - fee);
+    } else {
+      const lines = [
+        ...(so.line_items || []).map(li => ({ li, sign: 1 })),
+        ...(so.returns || []).flatMap(r => r.return_line_items || []).map(li => ({ li, sign: -1 })),
+      ];
+      let left = cents;
+      for (const { li, sign } of lines) {
+        if (li.name && !nameByKey.has(productKey(li.name))) unmatched.set(display(li.name), (unmatched.get(display(li.name)) || 0) + 1);
+        add(date, channel, display(li.name || li.variation_name), sign * quantity(li), sign * money(li.total_money));
+        left -= sign * money(li.total_money);
+      }
+      add(date, channel, lines.length ? 'Tips and adjustments' : 'Custom amount', 0, left);
+    }
+
+    // Refunds, and sales later refunded in full, count as money but not as a sale.
+    const total = money(so.total_money);
+    const isSale = total > 0 && (refundedBySource.get(so.id) || 0) < total;
+    const who = preorder ? String(preorder.phone || '').replace(/\D/g, '').slice(-10) || String(preorder.email || '').trim().toLowerCase() : '';
+    // A short one-way key, so the page can count repeat customers for any date range without contact details.
+    const customer = who ? createHash('sha256').update(who).digest('hex').slice(0, 12) : '';
+    orders.push({ date, channel, cents, isSale, ...(customer ? { customer } : {}) });
+  }
+
+  return {
+    rows: [...rows.values()].sort((a, b) => a.date.localeCompare(b.date) || a.channel.localeCompare(b.channel) || b.cents - a.cents),
+    orders,
+    unmatchedSquareItems: [...unmatched.entries()].sort((a, b) => b[1] - a[1]).slice(0, 20).map(([name, count]) => ({ name, count })),
+  };
 }
 
 // Same products and quantities, however the lines are split.
@@ -195,188 +293,75 @@ function itemsSignature(items) {
   return [...qty].map(([key, n]) => `${key}×${n}`).sort().join('|');
 }
 
-// What the order brought in. An exchange carries returns: its net amount (sales minus
-// returns) is the change; otherwise the total less any refunds.
-export function orderNetCents(order) {
-  if ((order.returns || []).length && order.net_amounts?.total_money) return money(order.net_amounts.total_money);
-  return money(order.total_money) - refundedCents(order);
-}
-
 /**
- * Merge preorders and Square orders into rows of { date, channel, product, qty, cents }
- * plus per-order records for counts. Pure, so it can be tested without AWS.
+ * Preorders due for pickup in the range that weren't prepaid and have no Square sale to match:
+ * assumed paid in cash, as { date, cents } by pickup day. A Square sale with the same items, rung up
+ * within 15 minutes of the preorder being marked paid or picked up, is taken as its payment.
+ * Never part of sales.
  */
-export function mergeSales({ preorders, squareOrders, catalogNames = [], fromYmd, toYmd }) {
-  const nameByKey = new Map(catalogNames.map(n => [productKey(n), n]));
-  const display = (name) => nameByKey.get(productKey(name)) || String(name || 'Unnamed item').trim();
-  const inRange = (ymd) => ymd >= fromYmd && ymd <= toYmd;
-
-  const counts = (o) => !INACTIVE_STATUSES.has(String(o.status || '').toUpperCase())
-    && (o.orderType !== 'SPECIAL' || String(o.paymentStatus || '').toUpperCase() === 'PAID');
-  const active = preorders.filter(o => inRange(o.pickupDate) && counts(o));
-  // Every online preorder payment, whatever its pickup date: a payment taken this week for
-  // next Saturday is a preorder, not a walk-up, in every report.
-  const onlinePaymentIds = new Set(preorders.map(o => o.squarePaymentId).filter(id => id && id !== 'unknown'));
-  const byPaymentId = new Map(preorders.filter(o => o.squarePaymentId).map(o => [o.squarePaymentId, o]));
-  // A refund on a preorder's own Square payment comes off that preorder, on its pickup day.
-  const refundsByPreorder = new Map();
-  const noteRefund = (preorder, so) => {
-    const cents = refundedCents(so);
-    if (cents) refundsByPreorder.set(preorder.orderId, (refundsByPreorder.get(preorder.orderId) || 0) + cents);
-  };
-
-  // Preorders not paid online but handed over (or marked paid) at the market: candidates
-  // for a POS sale with the same items rung up at about the same time.
-  // Any pickup date: a preorder for next Saturday can be paid at today's market.
-  const handoffBySignature = new Map();
-  for (const o of preorders.filter(counts)) {
-    if (o.squarePaymentId && o.squarePaymentId !== 'unknown') continue;
-    // Either moment can sit next to the POS sale: paid first and picked up later, or the reverse.
+export function assumedCash({ preorders, squareOrders, fromYmd, toYmd }) {
+  const salesBySignature = new Map();
+  for (const so of new Map(squareOrders.map(o => [o.id, o])).values()) {
+    const sig = itemsSignature((so.line_items || []).map(li => ({ name: li.name, qty: quantity(li) })));
+    if (!salesBySignature.has(sig)) salesBySignature.set(sig, []);
+    salesBySignature.get(sig).push({ id: so.id, at: Date.parse(so.closed_at || so.created_at || '') });
+  }
+  const used = new Set();
+  const inSquare = (o) => {
     const times = [o.paidAt, o.pickedUpAt].map(t => Date.parse(t || '')).filter(Number.isFinite);
-    if (!times.length) continue;
-    // Keyed by items only: a preorder can be paid the day before or collected late, so the
-    // handoff time, not the scheduled pickup day, decides the match.
-    const sig = itemsSignature(o.items);
-    if (!handoffBySignature.has(sig)) handoffBySignature.set(sig, []);
-    handoffBySignature.get(sig).push({ order: o, times });
-  }
-
-  const rows = new Map(); // date|channel|product -> row
-  const add = (date, channel, product, qty, cents) => {
-    const key = `${date}|${channel}|${product}`;
-    const row = rows.get(key) || { date, channel, product, qty: 0, cents: 0 };
-    row.qty += qty;
-    row.cents += cents;
-    rows.set(key, row);
+    const gap = (sale) => Math.min(...times.map(t => Math.abs(t - sale.at)));
+    const match = (salesBySignature.get(itemsSignature(o.items)) || [])
+      .filter(sale => !used.has(sale.id) && gap(sale) <= HANDOFF_MATCH_MS)
+      .sort((a, b) => gap(a) - gap(b))[0];
+    if (match) used.add(match.id);
+    return Boolean(match);
   };
-  const orders = [];
-  const paidBy = new Map(); // preorder id -> 'online' | 'card at pickup' | 'cash (assumed)'
-  const unmatched = new Map();
-  let skippedOnline = 0;
-
-  for (const so of squareOrders) {
-    const date = centralYmd(so.closed_at || so.created_at);
-    if (!inRange(date)) continue;
-    const paymentIds = (so.tenders || []).flatMap(t => [t.payment_id, t.id]).filter(Boolean);
-    const onlineId = paymentIds.find(id => onlinePaymentIds.has(id));
-    if (onlineId) {
-      skippedOnline += 1;
-      noteRefund(byPaymentId.get(onlineId), so);
-      continue;
-    }
-    const items = (so.line_items || []).map(li => ({ name: li.name || li.variation_name || 'Custom amount', qty: Math.round(Number(li.quantity) || 0) }));
-    const closedAt = Date.parse(so.closed_at || so.created_at || '');
-    const candidates = handoffBySignature.get(itemsSignature(items)) || [];
-    let best = -1;
-    let bestGap = Infinity;
-    candidates.forEach((c, i) => {
-      const gap = Math.min(...c.times.map(t => Math.abs(t - closedAt)));
-      if (gap <= HANDOFF_MATCH_MS && gap < bestGap && !paidBy.has(c.order.orderId)) {
-        best = i;
-        bestGap = gap;
-      }
-    });
-    if (best >= 0) {
-      paidBy.set(candidates[best].order.orderId, 'card at pickup');
-      noteRefund(candidates[best].order, so);
-      continue;
-    }
-    const totalCents = orderNetCents(so);
-    const lines = so.line_items || [];
-    const returns = (so.returns || []).flatMap(r => r.return_line_items || []);
-    const note = (name) => { if (!nameByKey.has(productKey(name))) unmatched.set(display(name), (unmatched.get(display(name)) || 0) + 1); };
-    if (returns.length) {
-      // Exchange: what was bought counts up, what was returned counts down, line by line.
-      for (const li of lines) {
-        note(li.name);
-        add(date, 'walkup', display(li.name || li.variation_name || 'Custom amount'), Math.round(Number(li.quantity) || 0), money(li.total_money));
-      }
-      for (const rl of returns) {
-        note(rl.name);
-        add(date, 'walkup', display(rl.name || rl.variation_name || 'Custom amount'), -Math.round(Number(rl.quantity) || 0), -money(rl.total_money));
-      }
-    } else {
-      const lineSum = lines.reduce((n, li) => n + money(li.total_money), 0);
-      for (const li of lines) {
-        note(li.name);
-        // Spread refunds over the lines in proportion to their totals.
-        const share = lineSum ? money(li.total_money) / lineSum : 0;
-        add(date, 'walkup', display(li.name || li.variation_name || 'Custom amount'), Math.round(Number(li.quantity) || 0), Math.round(totalCents * share));
-      }
-      if (!lines.length) add(date, 'walkup', 'Custom amount', 0, totalCents);
-    }
-    orders.push({ date, channel: 'walkup', cents: totalCents });
-  }
-
-  const customers = new Map();
-  for (const o of active) {
-    const channel = o.orderType === 'SPECIAL' ? 'special' : 'preorder';
-    const lineSum = o.items.reduce((n, i) => n + (Number(i.price) || 0) * i.qty * 100, 0);
-    for (const i of o.items) {
-      const share = lineSum ? ((Number(i.price) || 0) * i.qty * 100) / lineSum : 1 / o.items.length;
-      add(o.pickupDate, channel, display(i.name), i.qty, Math.round(o.totalCents * share));
-    }
-    const refund = Math.min(o.totalCents, refundsByPreorder.get(o.orderId) || 0);
-    if (refund) add(o.pickupDate, channel, 'Refunds', 0, -refund);
-    if (!paidBy.has(o.orderId)) paidBy.set(o.orderId, o.squarePaymentId && o.squarePaymentId !== 'unknown' ? 'online' : 'cash (assumed)');
-    const who = String(o.phone || '').replace(/\D/g, '').slice(-10) || String(o.email || '').trim().toLowerCase();
-    // A short one-way key, so the page can count repeat customers for any date range without contact details.
-    const customer = who ? createHash('sha256').update(who).digest('hex').slice(0, 12) : '';
-    orders.push({ date: o.pickupDate, channel, cents: o.totalCents - refund, paidBy: paidBy.get(o.orderId), customer });
-    if (who) customers.set(who, (customers.get(who) || 0) + 1);
-  }
-
-  const payment = { online: 0, 'card at pickup': 0, 'cash (assumed)': 0 };
-  for (const o of orders) if (o.paidBy) payment[o.paidBy] += 1;
-
-  return {
-    rows: [...rows.values()].sort((a, b) => a.date.localeCompare(b.date) || a.channel.localeCompare(b.channel) || b.cents - a.cents),
-    orders,
-    customers: { total: customers.size, repeat: [...customers.values()].filter(n => n > 1).length },
-    preorderPayments: payment,
-    skippedOnlineSquareOrders: skippedOnline,
-    unmatchedSquareItems: [...unmatched.entries()].sort((a, b) => b[1] - a[1]).slice(0, 20).map(([name, count]) => ({ name, count })),
-  };
+  return preorders
+    .filter(o => !o.squarePaymentId && o.orderType !== 'SPECIAL' && !INACTIVE_STATUSES.has(String(o.status || '').toUpperCase())
+      && o.pickupDate >= fromYmd && o.pickupDate <= toYmd)
+    .filter(o => !inSquare(o))
+    .map(o => ({ date: o.pickupDate, cents: o.totalCents }));
 }
 
 // ── Handler ──
 
 const cache = new Map();
 
-async function build(fromYmd, toYmd, { scanOrdersByPickup, listCatalogNames }) {
+async function build(fromYmd, toYmd, { scanSalesOrders, listCatalogNames }) {
   const [preorderItems, squareList, catalogNames] = await Promise.all([
-    scanOrdersByPickup(fromYmd, toYmd),
+    scanSalesOrders(fromYmd, toYmd),
     squareOrders(fromYmd, toYmd),
     listCatalogNames(),
   ]);
-  const preorders = preorderItems.map(o => ({
-    orderId: o.orderId,
-    pickupDate: o.pickupDate,
-    status: o.status,
-    orderType: o.orderType || '',
-    paymentStatus: o.paymentStatus || '',
-    squarePaymentId: o.squarePaymentId || '',
-    phone: o.phone || '',
-    email: o.email || '',
-    pickedUpAt: o.pickedUpAt || '',
-    paidAt: o.paidAt || '',
-    items: (Array.isArray(o.items) ? o.items : [])
+  const preorders = preorderItems.map((o) => {
+    const items = (Array.isArray(o.items) ? o.items : [])
       .filter(i => i && Number(i.qty) > 0)
-      .map(i => ({ name: i.name || '', qty: Math.round(Number(i.qty)), price: Number(i.price) || 0 })),
-    totalCents: Number(o.totalCents) > 0
-      ? Math.round(Number(o.totalCents))
-      : Math.round((Array.isArray(o.items) ? o.items : []).reduce((n, i) => n + (Number(i.price) || 0) * Math.round(Number(i.qty) || 0), 0) * 100),
-  }));
+      .map(i => ({ name: i.name || '', qty: Math.round(Number(i.qty)), price: Number(i.price) || 0 }));
+    return {
+      pickupDate: o.pickupDate || '',
+      status: o.status || '',
+      paidAt: o.paidAt || '',
+      pickedUpAt: o.pickedUpAt || '',
+      orderType: o.orderType || '',
+      squarePaymentId: o.squarePaymentId || '',
+      phone: o.phone || '',
+      email: o.email || '',
+      items,
+      totalCents: Math.round(Number(o.totalCents) || items.reduce((n, i) => n + i.price * i.qty, 0) * 100),
+      feeCents: Math.round(Number(o.processingFeeCents) || 0),
+    };
+  });
   return {
     connected: true,
     from: fromYmd,
     to: toYmd,
     updatedAt: new Date().toISOString(),
     ...mergeSales({ preorders, squareOrders: squareList, catalogNames, fromYmd, toYmd }),
+    assumedCash: assumedCash({ preorders, squareOrders: squareList, fromYmd, toYmd }),
   };
 }
 
-export async function getSales(query = {}, { response, scanOrdersByPickup, listCatalogNames }) {
+export async function getSales(query = {}, { response, scanSalesOrders, listCatalogNames }) {
   const today = centralYmd(new Date());
   const from = YMD.test(query.from || '') ? query.from : addDaysYmd(today, -168);
   const to = YMD.test(query.to || '') && query.to <= today ? query.to : today;
@@ -391,7 +376,7 @@ export async function getSales(query = {}, { response, scanOrdersByPickup, listC
     return response(200, { _nocache: true, ...hit.data });
   }
   try {
-    const data = await build(from, to, { scanOrdersByPickup, listCatalogNames });
+    const data = await build(from, to, { scanSalesOrders, listCatalogNames });
     cache.set(key, { at: now, data });
     return response(200, { _nocache: true, ...data });
   } catch (e) {

@@ -1,5 +1,5 @@
 /**
- * Sales & products tab: website preorders and Square sales as one dataset, from
+ * Sales & products tab: Square sales, with prepaid website preorders labelled, from
  * GET /api/admin/sales (see infra/lambda/admin/sales.mjs for the counting rules).
  */
 
@@ -8,9 +8,9 @@ const DEFAULT_COTTAGE_LIMIT = 150000; // Texas, SB 541 (Sep 1, 2025); DSHS adjus
 const ALL_TIME_FROM = '2023-01-01';
 const REUSE_MS = 5 * 60 * 1000; // a range switch reuses loaded data this long; a tab revisit always refetches
 const CHANNELS = [
-  { key: 'preorder', label: 'Preorders', cls: 'sl-pre' },
-  { key: 'walkup', label: 'Walk-up (Square)', cls: 'sl-walk' },
-  { key: 'special', label: 'Special markets', cls: 'sl-special' },
+  { key: 'preorder', label: 'Prepaid preorders', cls: 'sl-pre' },
+  { key: 'walkup', label: 'At the market', cls: 'sl-walk' },
+  { key: 'special', label: 'Prepaid special markets', cls: 'sl-special' },
 ];
 
 function escapeHtml(value) {
@@ -60,22 +60,24 @@ export function periodsFor(range, today) {
 export function summarize(data, from, to) {
   const inside = (d) => d >= from && d <= to;
   const rows = data.rows.filter(r => inside(r.date));
-  const orders = data.orders.filter(o => inside(o.date));
+  const orders = data.orders.filter(o => inside(o.date) && o.isSale !== false);
   const byChannel = Object.fromEntries(CHANNELS.map(c => [c.key, 0]));
   for (const r of rows) byChannel[r.channel] = (byChannel[r.channel] || 0) + r.cents;
   const gross = Object.values(byChannel).reduce((a, b) => a + b, 0);
   const preorders = orders.filter(o => o.channel !== 'walkup');
   const seen = new Map();
   for (const o of preorders) if (o.customer) seen.set(o.customer, (seen.get(o.customer) || 0) + 1);
-  const payments = { online: 0, 'card at pickup': 0, 'cash (assumed)': 0 };
-  for (const o of preorders) if (o.paidBy in payments) payments[o.paidBy] += 1;
+  const prepaid = byChannel.preorder + byChannel.special;
 
   const products = new Map();
   for (const r of rows) {
-    const p = products.get(r.product) || { name: r.product, qty: 0, cents: 0, preQty: 0 };
+    const p = products.get(r.product) || { name: r.product, qty: 0, cents: 0, preQty: 0, preCents: 0 };
     p.qty += r.qty;
     p.cents += r.cents;
-    if (r.channel !== 'walkup') p.preQty += r.qty;
+    if (r.channel !== 'walkup') {
+      p.preQty += r.qty;
+      p.preCents += r.cents;
+    }
     products.set(r.product, p);
   }
   return {
@@ -83,10 +85,10 @@ export function summarize(data, from, to) {
     byChannel,
     preorderCount: preorders.length,
     walkupCount: orders.length - preorders.length,
-    avgPreorder: preorders.length ? preorders.reduce((n, o) => n + o.cents, 0) / preorders.length : 0,
+    prepaid,
+    avgPreorder: preorders.length ? Math.round(prepaid / preorders.length) : 0,
     customers: seen.size,
     repeat: [...seen.values()].filter(n => n > 1).length,
-    payments,
     products: [...products.values()].sort((a, b) => b.cents - a.cents),
   };
 }
@@ -155,7 +157,7 @@ export function createSalesView({ authFetch, apiBase }) {
         <div class="sl-plot">
           <div class="sl-bars">
             ${b.list.map((x, i) => `
-              <div class="sl-bar" role="img" aria-label="${escapeHtml(`${b.byMonth ? 'Month of' : 'Week ending'} ${label(x)}: ${dollars(totals[i])} (preorders ${dollars(x.preorder)}, walk-up ${dollars(x.walkup)}${x.special ? `, special markets ${dollars(x.special)}` : ''})`)}" title="${escapeHtml(`${label(x)}: ${dollars(totals[i])}`)}">
+              <div class="sl-bar" role="img" aria-label="${escapeHtml(`${b.byMonth ? 'Month of' : 'Week ending'} ${label(x)}: ${dollars(totals[i])} (at the market ${dollars(x.walkup)}, prepaid preorders ${dollars(x.preorder)}${x.special ? `, prepaid special markets ${dollars(x.special)}` : ''})`)}" title="${escapeHtml(`${label(x)}: ${dollars(totals[i])}`)}">
                 ${CHANNELS.slice().reverse().map(c => (x[c.key] ? `<span class="${c.cls}" style="height:${((x[c.key] / top) * 100).toFixed(2)}%"></span>` : '')).join('')}
               </div>`).join('')}
           </div>
@@ -180,7 +182,7 @@ export function createSalesView({ authFetch, apiBase }) {
         <div><strong class="sl-limit__num">${dollars(ytd * 100)}</strong> <span class="cc-muted">of ${dollars(limit * 100)} in ${year}</span></div>
         <div class="sl-limit__bar" role="img" aria-label="${used.toFixed(0)} percent of the annual limit used"><span style="width:${used.toFixed(1)}%"></span><i style="left:75%"></i><i class="sl-limit__red" style="left:90%"></i></div>
         <div class="sl-limit__foot"><strong>${used.toFixed(0)}% used</strong><span class="cc-muted">On pace for ${dollars(pace * 100, { compact: true })} by Dec 31</span></div>
-        <p class="tr-note">Preorders, walk-up sales and special markets. Cash walk-up sales aren't in Square, so the real total is higher. Texas set the limit at $150,000 from Sep 1, 2025 and adjusts it for inflation.
+        <p class="tr-note">Everything in Square, net of refunds. Cash that isn't rung up in Square isn't included. Texas set the limit at $150,000 from Sep 1, 2025 and adjusts it for inflation.
           <button type="button" class="sl-link" data-sl-limit>Change limit</button></p>
       </section>`;
   }
@@ -202,15 +204,19 @@ export function createSalesView({ authFetch, apiBase }) {
     const b = buckets(d.rows, p.from, p.to);
     const topProducts = cur.products.slice(0, 15);
 
+    const cash = (d.assumedCash || []).filter(o => o.date >= p.from && o.date <= p.to); // shown once, never in a total
+    const preProducts = cur.products.filter(x => x.preQty > 0).sort((x, y) => y.preQty - x.preQty).slice(0, 10);
+
     $('sl-sub').textContent = p.label;
     body.innerHTML = `
       <div class="tr-kpis">
-        ${kpi('Gross sales', dollars(cur.gross), gross.text || `${cur.preorderCount + cur.walkupCount} sales`, gross.cls)}
-        ${kpi('Preorders', dollars(cur.byChannel.preorder), change(cur.byChannel.preorder, prev?.byChannel.preorder).text, change(cur.byChannel.preorder, prev?.byChannel.preorder).cls)}
-        ${kpi('Walk-up (Square)', dollars(cur.byChannel.walkup), change(cur.byChannel.walkup, prev?.byChannel.walkup).text, change(cur.byChannel.walkup, prev?.byChannel.walkup).cls)}
-        ${cur.byChannel.special ? kpi('Special markets', dollars(cur.byChannel.special), 'preorders for special markets') : ''}
-        ${kpi('Preorders placed', String(cur.preorderCount), `${dollars(cur.avgPreorder)} average order`)}
-        ${kpi('Repeat customers', cur.customers ? `${Math.round((cur.repeat / cur.customers) * 100)}%` : '–', `${cur.repeat} of ${cur.customers} ordered twice or more`)}
+        ${kpi('Square sales', dollars(cur.gross), gross.text || `${cur.preorderCount + cur.walkupCount} sales`, gross.cls)}
+        ${kpi('Prepaid preorders', dollars(cur.byChannel.preorder), change(cur.byChannel.preorder, prev?.byChannel.preorder).text, change(cur.byChannel.preorder, prev?.byChannel.preorder).cls)}
+        ${kpi('At the market', dollars(cur.byChannel.walkup), change(cur.byChannel.walkup, prev?.byChannel.walkup).text, change(cur.byChannel.walkup, prev?.byChannel.walkup).cls)}
+        ${cur.byChannel.special ? kpi('Prepaid special markets', dollars(cur.byChannel.special), 'paid online') : ''}
+        ${kpi('Prepaid orders', String(cur.preorderCount), `${dollars(cur.avgPreorder)} average order`)}
+        ${kpi('Repeat customers', cur.customers ? `${Math.round((cur.repeat / cur.customers) * 100)}%` : '–', `${cur.repeat} of ${cur.customers} prepaid twice or more`)}
+        ${kpi('Assumed cash at market', dollars(cash.reduce((n, o) => n + o.cents, 0)), `${cash.length} preorder${cash.length === 1 ? '' : 's'}, not in any total`)}
       </div>
       <div class="tr-grid">
         <section class="tr-card tr-card--wide" aria-labelledby="sl-weekly">
@@ -224,25 +230,25 @@ export function createSalesView({ authFetch, apiBase }) {
         <section class="tr-card tr-card--wide" aria-labelledby="sl-products">
           <h3 id="sl-products">Products</h3>
           <table class="tr-table">
-            <thead><tr><th scope="col">Product</th><th scope="col" class="num">Sold</th><th scope="col" class="num">Preordered</th><th scope="col" class="num">Sales</th><th scope="col" class="num">Share</th></tr></thead>
+            <thead><tr><th scope="col">Product</th><th scope="col" class="num">Sold</th><th scope="col" class="num">Prepaid</th><th scope="col" class="num">Sales</th><th scope="col" class="num">Share</th></tr></thead>
             <tbody>${topProducts.map(x => `<tr><td>${escapeHtml(x.name)}</td><td class="num">${x.qty}</td><td class="num">${x.qty ? Math.round((x.preQty / x.qty) * 100) : 0}%</td><td class="num">${dollars(x.cents)}</td><td class="num">${cur.gross ? Math.round((x.cents / cur.gross) * 100) : 0}%</td></tr>`).join('') || '<tr><td colspan="5">No sales in this period.</td></tr>'}</tbody>
           </table>
           ${cur.products.length > topProducts.length ? `<p class="tr-note">Top ${topProducts.length} of ${cur.products.length} products.</p>` : ''}
         </section>
         <section class="tr-card" aria-labelledby="sl-pay">
-          <h3 id="sl-pay">How preorders were paid</h3>
-          <table class="tr-table"><tbody>
-            <tr><td>Online by card</td><td class="num">${cur.payments.online}</td></tr>
-            <tr><td>Card at the market (Square)</td><td class="num">${cur.payments['card at pickup']}</td></tr>
-            <tr><td>Cash at the market (assumed)</td><td class="num">${cur.payments['cash (assumed)']}</td></tr>
-          </tbody></table>
-          <p class="tr-note">A Square sale with the same items, rung up within 15 minutes of a preorder being marked picked up, counts as that preorder's payment, not a walk-up. Unpaid preorders are assumed paid in cash.</p>
+          <h3 id="sl-pay">Prepaid online</h3>
+          <div><strong class="sl-limit__num">${dollars(cur.prepaid)}</strong> <span class="cc-muted">${cur.gross ? ((cur.prepaid / cur.gross) * 100).toFixed(1) : 0}% of Square sales</span></div>
+          <table class="tr-table">
+            <thead><tr><th scope="col">Product</th><th scope="col" class="num">Prepaid</th><th scope="col" class="num">Sales</th></tr></thead>
+            <tbody>${preProducts.map(x => `<tr><td>${escapeHtml(x.name)}</td><td class="num">${x.preQty}</td><td class="num">${dollars(x.preCents)}</td></tr>`).join('') || '<tr><td colspan="3">No prepaid orders in this period.</td></tr>'}</tbody>
+          </table>
+          <p class="tr-note">Already part of Square sales, not added on top. Preorders paid at pickup through Square count under At the market.</p>
           ${d.unmatchedSquareItems?.length ? `
             <h3>Square items not on the website</h3>
             <p class="tr-note">${d.unmatchedSquareItems.map(u => `${escapeHtml(u.name)} (${u.count})`).join(', ')}. Name them like the website product to merge them.</p>` : ''}
         </section>
       </div>
-      <p class="tr-note">Updated ${escapeHtml(new Date(d.updatedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }))}. Square sales by the day they were rung up, preorders by pickup day, in Central time.</p>`;
+      <p class="tr-note">Updated ${escapeHtml(new Date(d.updatedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }))}. All sales come from Square, on the day they were charged (Central time). Assumed cash is preorders that weren't prepaid and couldn't be matched to a Square sale. Some may have been paid by card or never picked up.</p>`;
   }
 
   function renderRanges() {
