@@ -2,8 +2,11 @@
  * GET /api/admin/sales: sales for the Sales & products tab. Square is the only source of revenue.
  *
  * Counting rules:
- * - Every completed Square order counts once, at Square's net amount, on the day Square closed it.
+ * - Every completed Square order counts once, at Square's net amount, on the day it was paid.
  *   Totals therefore match Square.
+ * - A fully paid order that Square still has open counts too: a payment link order stays open until
+ *   it is marked fulfilled. Unpaid orders and declined cards never count.
+ * - Orders paid through a Square payment link are labelled 'link'.
  * - An order paid by a website preorder's online payment (matched by payment id) is labelled
  *   'preorder' or 'special', and takes its products from the preorder: Square only has a custom amount.
  * - Everything else is 'walkup', including preorders paid at pickup through Square.
@@ -150,6 +153,8 @@ function slimOrder(o) {
     id: o.id,
     closed_at: o.closed_at,
     created_at: o.created_at,
+    paid_at: o.tenders?.map(t => t.created_at).filter(Boolean).sort().at(-1),
+    source: o.source && { name: o.source.name },
     total_money: o.total_money,
     total_discount_money: o.total_discount_money,
     net_amounts: o.net_amounts && { total_money: o.net_amounts.total_money },
@@ -185,6 +190,24 @@ async function searchOrders(locations, startIso, endIso) {
   return orders;
 }
 
+/** Paid in full. Declined cards leave an open order with a failed tender and the whole amount due. */
+export function isPaidOpenOrder(o) {
+  return money(o.total_money) > 0 && o.net_amount_due_money?.amount === 0
+    && (o.tenders || []).some(t => !t.card_details || t.card_details.status === 'CAPTURED');
+}
+
+// Open orders have no closed date to search by. There are only ever a few.
+async function paidOpenOrders(locations) {
+  const orders = [];
+  let cursor;
+  do {
+    const data = await square('/v2/orders/search', { location_ids: locations, limit: 1000, cursor, query: { filter: { state_filter: { states: ['OPEN'] } } } });
+    orders.push(...(data.orders || []).filter(isPaidOpenOrder).map(slimOrder));
+    cursor = data.cursor;
+  } while (cursor);
+  return orders;
+}
+
 // Month windows, fetched a few at a time, so years of history fit in one request.
 export function monthWindows(fromYmd, toYmd) {
   const windows = [];
@@ -203,7 +226,7 @@ async function squareOrders(fromYmd, toYmd) {
   const locations = await locationIds();
   // A day either side in UTC; the exact Central day is applied per order.
   const windows = monthWindows(addDaysYmd(fromYmd, -1), addDaysYmd(toYmd, 1));
-  const out = [];
+  const out = await paidOpenOrders(locations);
   for (let i = 0; i < windows.length; i += WINDOW_CONCURRENCY) {
     const batch = await Promise.all(windows.slice(i, i + WINDOW_CONCURRENCY)
       .map(([s, e]) => searchOrders(locations, `${s}T00:00:00Z`, `${e}T00:00:00Z`)));
@@ -216,6 +239,7 @@ async function squareOrders(fromYmd, toYmd) {
 
 const FEE_LABEL = 'Online card fee';
 const money = (m) => Number(m?.amount) || 0;
+const paidAt = (o) => o.paid_at || o.closed_at || o.created_at; // a refund has no tender, so it keeps its own day
 const quantity = (li) => Math.round(Number(li.quantity) || 0);
 
 // What the order brought in: sales minus returns, as Square reports it.
@@ -267,6 +291,8 @@ export function mergeSales({ preorders, squareOrders, catalogNames = [], fromYmd
   const preorderFor = (o) => preorderBySquareId.get(o.id)
     || (o.returns || []).map(r => preorderBySquareId.get(r.source_order_id)).find(Boolean)
     || (o.refunds || []).map(r => byPaymentId.get(r.tender_id)).find(Boolean);
+  const isLink = (o) => /^payment links?$/i.test(o.source?.name || '');
+  const linkIds = new Set(unique.filter(isLink).map(o => o.id));
   const refundedBySource = new Map();
   for (const o of unique) {
     const source = (o.returns || []).map(r => r.source_order_id).find(Boolean);
@@ -287,11 +313,12 @@ export function mergeSales({ preorders, squareOrders, catalogNames = [], fromYmd
   const unmatched = new Map();
 
   for (const so of unique) {
-    const date = centralYmd(so.closed_at || so.created_at);
+    const date = centralYmd(paidAt(so));
     if (date < fromYmd || date > toYmd) continue;
     const cents = orderNetCents(so);
     const preorder = preorderFor(so);
-    const channel = !preorder ? 'walkup' : preorder.orderType === 'SPECIAL' ? 'special' : 'preorder';
+    const viaLink = isLink(so) || (so.returns || []).some(r => linkIds.has(r.source_order_id));
+    const channel = preorder ? (preorder.orderType === 'SPECIAL' ? 'special' : 'preorder') : viaLink ? 'link' : 'walkup';
 
     if (preorder) {
       const paid = preorder.totalCents + preorder.feeCents;
@@ -344,7 +371,7 @@ export function mergeSales({ preorders, squareOrders, catalogNames = [], fromYmd
       isSale,
       ...Object.fromEntries(Object.entries(extras).filter(([, v]) => v)),
       ...(isSale ? {
-        hour: centralHour(so.closed_at || so.created_at),
+        hour: centralHour(paidAt(so)),
         items: bought.reduce((n, i) => n + i.qty, 0),
         products: [...new Set(bought.filter(i => i.name).map(i => productId(display(i.name))))],
       } : {}),

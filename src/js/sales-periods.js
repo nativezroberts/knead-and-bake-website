@@ -7,7 +7,7 @@
  */
 
 import { measure, marketDays } from './sales-insights.js';
-import { addDaysYmd, weekEnding, shortDay } from './sales-format.js';
+import { addDaysYmd, weekEnding, shortDay, monthName } from './sales-format.js';
 
 export const ALL_TIME_FROM = '2023-01-01';
 const NOT_PRODUCTS = new Set(['Custom amount', 'Custom Amount', 'Tips and adjustments', 'Online card fee']);
@@ -16,6 +16,9 @@ const two = (n) => String(n).padStart(2, '0');
 const lastYear = (ymd) => `${Number(ymd.slice(0, 4)) - 1}${ymd.slice(4)}`;
 const earlier = (a, b) => (a < b ? a : b);
 const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+
+/** Last day of a YYYY-MM month. */
+export const monthEnd = (ym) => addDaysYmd(`${addDaysYmd(`${ym}-28`, 4).slice(0, 7)}-01`, -1);
 
 /** First and last day of the quarter containing ymd, moved by a number of quarters. */
 export function quarterOf(ymd, shift = 0) {
@@ -28,7 +31,8 @@ export function quarterOf(ymd, shift = 0) {
 
 /**
  * The dates a range covers, the period it is compared with (prev) and the same period last
- * year (yoy). Short ranges chart the 12 weeks around them, for context.
+ * year (yoy). range 'm:YYYY-MM' is one month. Months are compared with the same month last
+ * year, and also carry the month before. Short ranges chart the 12 weeks around them, for context.
  */
 export function periodsFor(range, today) {
   const year = today.slice(0, 4);
@@ -42,11 +46,20 @@ export function periodsFor(range, today) {
       name: range === 'week' ? 'This week' : 'Last week', from, to, vs: range === 'week' ? 'vs same days last week' : 'vs the week before',
       prevFrom: addDaysYmd(from, -7), prevTo: addDaysYmd(to, -7), yoyFrom: addDaysYmd(from, -364), yoyTo: addDaysYmd(to, -364),
     };
-  } else if (range === 'month') {
-    const from = `${today.slice(0, 7)}-01`;
-    const prevEnd = addDaysYmd(from, -1);
-    const prevFrom = `${prevEnd.slice(0, 7)}-01`;
-    p = { name: 'This month', from, to: today, vs: 'vs same days last month', prevFrom, prevTo: earlier(prevEnd, addDaysYmd(prevFrom, daysBetween(from, today))), yoyFrom: lastYear(from), yoyTo: lastYear(today) };
+  } else if (range === 'month' || range.startsWith('m:')) {
+    const month = range === 'month' ? today.slice(0, 7) : range.slice(2);
+    const from = `${month}-01`;
+    const to = earlier(monthEnd(month), today);
+    const done = to === monthEnd(month);
+    const yearAgo = lastYear(month);
+    const beforeEnd = addDaysYmd(from, -1);
+    const beforeFrom = `${beforeEnd.slice(0, 7)}-01`;
+    p = {
+      name: range === 'month' ? 'This month' : monthName(month), title: range === 'month' ? monthName(month) : '', month, from, to,
+      vs: `vs ${done ? '' : 'same days of '}${monthName(yearAgo)}`,
+      prevFrom: `${yearAgo}-01`, prevTo: done ? monthEnd(yearAgo) : earlier(monthEnd(yearAgo), lastYear(to)),
+      beforeFrom, beforeTo: done ? beforeEnd : earlier(beforeEnd, addDaysYmd(beforeFrom, daysBetween(from, to))),
+    };
   } else if (range === 'quarter' || range === 'lastquarter') {
     const shift = range === 'quarter' ? 0 : -1;
     const q = quarterOf(today, shift);
@@ -65,10 +78,10 @@ export function periodsFor(range, today) {
   } else if (range === 'all') {
     return { name: 'All', from: ALL_TIME_FROM, to: today, vs: '', prevFrom: null, prevTo: null, yoyFrom: null, yoyTo: null, chartFrom: ALL_TIME_FROM, chartTo: today, context: false, label: 'All sales in Square' };
   } else {
-    // The last 12 finished market weeks (Sunday to Saturday), so the bars and the label agree.
-    const to = thisWeek === today ? today : addDaysYmd(thisWeek, -7);
-    const from = addDaysYmd(to, -83);
-    p = { name: '12 weeks', from, to, vs: 'vs the 12 weeks before', prevFrom: addDaysYmd(from, -84), prevTo: addDaysYmd(from, -1), yoyFrom: addDaysYmd(from, -364), yoyTo: addDaysYmd(to, -364) };
+    // This week so far and the 11 before it, so a new sale shows right away.
+    const to = today;
+    const from = addDaysYmd(thisWeek, -83);
+    p = { name: '12 weeks', from, to, vs: 'vs the 12 weeks before', prevFrom: addDaysYmd(from, -84), prevTo: addDaysYmd(to, -84), yoyFrom: addDaysYmd(from, -364), yoyTo: addDaysYmd(to, -364) };
   }
   p.yoyFrom ??= p.prevFrom;
   p.yoyTo ??= p.prevTo;
@@ -102,7 +115,7 @@ export function glance(orders, today) {
       range,
       p,
       now: measure(within(orders, p.from, p.to)),
-      before: net(comparison(orders, p.prevFrom, p.prevTo, first)),
+      before: net(comparison(orders, p.beforeFrom || p.prevFrom, p.beforeTo || p.prevTo, first)),
       lastYear: net(comparison(orders, p.yoyFrom, p.yoyTo, first)),
     };
   });

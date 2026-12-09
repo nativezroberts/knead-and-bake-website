@@ -9,6 +9,7 @@ import { ALL_TIME_FROM, periodsFor, within, comparison, firstSaleDate, glance, b
 import {
   YEAR_COLORS, PRODUCT_COLORS, VIEWS, viewNav, glanceHtml, quartersHtml, overlayChoices, overlayData, overlayHtml, moversHtml, seasonHtml, marketRangeHtml,
 } from './sales-views.js';
+import { saturdaysOff, offCount, offText, offWeek, offNotice, monthPicker, monthHtml } from './sales-months.js';
 import { escapeHtml, addDaysYmd, weekEnding, todayCentral, shortDay, monthLabel, dollars, signed, hourName, percent, changeText } from './sales-format.js';
 
 const COTTAGE_LIMIT_KEY = 'kb.sales.cottageLimit';
@@ -18,6 +19,7 @@ const CHANNELS = [
   { key: 'preorder', label: 'Prepaid preorders', cls: 'sl-pre' },
   { key: 'walkup', label: 'At the market', cls: 'sl-walk' },
   { key: 'special', label: 'Prepaid special markets', cls: 'sl-special' },
+  { key: 'link', label: 'Payment links', cls: 'sl-paylink' },
 ];
 
 /** Totals for one window of the dataset. */
@@ -31,7 +33,7 @@ export function summarize(data, from, to) {
   const preorders = orders.filter(o => o.channel !== 'walkup');
   const seen = new Map();
   for (const o of preorders) if (o.customer) seen.set(o.customer, (seen.get(o.customer) || 0) + 1);
-  const prepaid = byChannel.preorder + byChannel.special;
+  const prepaid = byChannel.preorder + byChannel.special + byChannel.link;
 
   const products = new Map();
   for (const r of rows) {
@@ -63,7 +65,7 @@ export function buckets(rows, from, to) {
   const keyOf = (d) => (byMonth ? d.slice(0, 7) : weekEnding(d));
   const map = new Map();
   for (let d = keyOf(from); d <= keyOf(to);) {
-    map.set(d, { key: d, preorder: 0, walkup: 0, special: 0 });
+    map.set(d, { key: d, preorder: 0, walkup: 0, special: 0, link: 0 });
     d = byMonth ? (d.slice(5) === '12' ? `${Number(d.slice(0, 4)) + 1}-01` : `${d.slice(0, 4)}-${String(Number(d.slice(5)) + 1).padStart(2, '0')}`) : addDaysYmd(d, 7);
   }
   for (const r of rows) {
@@ -73,7 +75,7 @@ export function buckets(rows, from, to) {
   }
   const list = [...map.values()];
   // Long ranges start at the first sale, not years of empty bars.
-  const first = list.findIndex(x => x.preorder || x.walkup || x.special);
+  const first = list.findIndex(x => CHANNELS.some(c => x[c.key]));
   return { byMonth, list: byMonth && first > 0 ? list.slice(first) : list };
 }
 
@@ -93,7 +95,7 @@ function readLimit() {
 }
 
 export function createSalesView({ authFetch, apiBase }) {
-  const state = { range: '12w', view: 'overview', data: null, fetched: null, picks: null, measure: 'perMarket', compareYears: false };
+  const state = { range: '12w', monthYear: todayCentral().slice(0, 4), skips: new Map(), skipsFailed: false, view: 'overview', data: null, fetched: null, picks: null, measure: 'perMarket', compareYears: false };
   let chartCleanups = [];
   let latest = 0;
   const $ = (id) => document.getElementById(id);
@@ -109,13 +111,17 @@ export function createSalesView({ authFetch, apiBase }) {
     return `<div class="cc-stat"><span class="cc-stat__label">${escapeHtml(label)}</span><span class="cc-stat__value">${escapeHtml(value)}</span><span class="cc-stat__note ${cls}">${escapeHtml(note)}</span></div>`;
   }
 
-  function chartHtml(b, stats) {
-    const totals = b.list.map(x => x.preorder + x.walkup + x.special);
+  function chartHtml(b, stats, off) {
+    const totals = b.list.map(x => CHANNELS.reduce((n, c) => n + x[c.key], 0));
     const { top, step } = niceTop(Math.max(1, ...totals));
     const ticks = [];
     for (let v = top; v >= 0; v -= step) ticks.push(v);
     const best = b.list.reduce((m, x, i) => (totals[i] > totals[m] ? i : m), 0);
     const label = (x) => (b.byMonth ? monthLabel(x.key) : shortDay(x.key));
+    const closed = (x) => {
+      const found = !b.byMonth && off.find(o => o.date === x.key);
+      return found ? escapeHtml(`, ${offText(found)}`) : '';
+    };
     return `
       <div class="sl-chart">
         <div class="sl-axis sl-axis--strip" aria-hidden="true">${ticks.map(t => `<span>${dollars(t, { compact: true })}</span>`).join('')}</div>
@@ -123,14 +129,15 @@ export function createSalesView({ authFetch, apiBase }) {
           <div class="sl-strip" data-sl-strip></div>
           <div class="sl-bars">
             ${b.list.map((x, i) => `
-              <div class="sl-bar" role="img" aria-label="${escapeHtml(`${b.byMonth ? 'Month of' : 'Week ending'} ${label(x)}: ${dollars(totals[i])} (at the market ${dollars(x.walkup)}, prepaid preorders ${dollars(x.preorder)}${x.special ? `, prepaid special markets ${dollars(x.special)}` : ''})${stats[i].sales ? `, average sale ${dollars(Math.round(stats[i].average))}` : ''}`)}" title="${escapeHtml(`${label(x)}: ${dollars(totals[i])}${stats[i].sales ? `, average sale ${dollars(Math.round(stats[i].average))}` : ''}`)}">
+              <div class="sl-bar" role="img" aria-label="${escapeHtml(`${b.byMonth ? 'Month of' : 'Week ending'} ${label(x)}: ${dollars(totals[i])} (at the market ${dollars(x.walkup)}, prepaid preorders ${dollars(x.preorder)}${x.special ? `, prepaid special markets ${dollars(x.special)}` : ''}${x.link ? `, payment links ${dollars(x.link)}` : ''})${stats[i].sales ? `, average sale ${dollars(Math.round(stats[i].average))}` : ''}`)}${closed(x)}" title="${escapeHtml(`${label(x)}: ${dollars(totals[i])}${stats[i].sales ? `, average sale ${dollars(Math.round(stats[i].average))}` : ''}`)}${closed(x)}">
+                ${closed(x) ? '<b class="sl-bar__off">Off</b>' : ''}
                 ${CHANNELS.slice().reverse().map(c => (x[c.key] ? `<span class="${c.cls}" style="height:${((x[c.key] / top) * 100).toFixed(2)}%"></span>` : '')).join('')}
               </div>`).join('')}
           </div>
           <div class="sl-xlabels" aria-hidden="true">${b.list.map((x, i) => `<span>${i % Math.ceil(b.list.length / 8) === 0 ? escapeHtml(label(x)) : ''}</span>`).join('')}</div>
         </div>
       </div>
-      ${totals[best] ? `<p class="tr-note">Best ${b.byMonth ? 'month' : 'week'}: ${escapeHtml(label(b.list[best]))} at ${dollars(totals[best])}.${trendText(stats, b)}</p>` : ''}`;
+      ${totals[best] ? `<p class="tr-note">Best ${b.byMonth ? 'month' : 'week'}: ${escapeHtml(label(b.list[best]))} at ${dollars(totals[best])}.${trendText(stats, b)}${b.list.some(closed) ? ' Off means no market that Saturday.' : ''}</p>` : ''}`;
   }
 
   // Average sale as a line above the bars, on its own scale, each point over its own bar.
@@ -256,18 +263,19 @@ export function createSalesView({ authFetch, apiBase }) {
     return orders.reduce((n, o) => n + o.cents, 0);
   }
 
-  function periodTableHtml(stats, b, all) {
+  function periodTableHtml(stats, b, all, off, p) {
     const cells = (x) => [x.marketDays, x.sales, dollars(x.gross), x.discounts ? `−${dollars(x.discounts)}` : '–', x.returns ? `−${dollars(x.returns)}` : '–', `<strong>${dollars(x.net)}</strong>`,
       x.sales ? dollars(Math.round(x.average)) : '–', x.sales ? dollars(Math.round(x.itemPrice)) : '–', x.sales ? x.itemsPerSale.toFixed(1) : '–', x.marketDays ? dollars(Math.round(x.perMarketDay / 100) * 100) : '–'];
-    const heads = [b.byMonth ? 'Month' : 'Week ending', 'Market days', 'Sales', 'Gross', 'Discounts', 'Returns', 'Net', 'Avg sale', 'Avg item price', 'Items per sale', 'Per market day', 'Vs last year'];
+    const heads = [b.byMonth ? 'Month' : 'Week ending', 'Market days', 'Sales', 'Gross', 'Discounts', 'Returns', 'Net', 'Avg sale', 'Avg item price', 'Items per sale', 'Per market day', 'Vs last year', b.byMonth ? 'Saturdays off' : 'No market'];
     const yoy = (x) => (x.net ? changeText(x.net, x.lastYear) : '–');
-    const row = (label, x, last, cls = '') => `<tr${cls}><th scope="row">${escapeHtml(label)}</th>${cells(x).map(c => `<td class="num">${c}</td>`).join('')}<td class="num">${last}</td></tr>`;
+    const offCell = (x) => (b.byMonth ? offCount(off, `${x.key}-01`, `${x.key}-31`) : offWeek(off, x.key));
+    const row = (label, x, last, none, cls = '') => `<tr${cls}><th scope="row">${escapeHtml(label)}</th>${cells(x).map(c => `<td class="num">${c}</td>`).join('')}<td class="num">${last}</td><td class="num">${none}</td></tr>`;
     return `
       <section class="tr-card tr-gap" aria-labelledby="sl-periods">
         <h3 id="sl-periods">${b.byMonth ? 'Month by month' : 'Week by week'}</h3>
         <div class="sl-scroll" tabindex="0" role="region" aria-labelledby="sl-periods"><table class="tr-table sl-periods">
           <thead><tr>${heads.map((h, i) => `<th scope="col"${i ? ' class="num"' : ''}>${h}</th>`).join('')}</tr></thead>
-          <tbody>${stats.slice().reverse().map(x => row(x.label, x, yoy(x))).join('')}${row('Total', all, '', ' class="sl-total"')}</tbody>
+          <tbody>${stats.slice().reverse().map(x => row(x.label, x, yoy(x), offCell(x))).join('')}${row('Total', all, '', offCount(off, p.chartFrom, b.byMonth ? p.chartTo : weekEnding(p.chartTo)), ' class="sl-total"')}</tbody>
         </table></div>
         <p class="tr-note">Average sale is net sales divided by the number of sales; average item price is net sales divided by items sold. A market day is any day with 10 or more in-person sales.</p>
       </section>`;
@@ -335,6 +343,7 @@ export function createSalesView({ authFetch, apiBase }) {
     const today = todayCentral();
     const p = periodsFor(state.range, today);
     const first = firstSaleDate(d.orders);
+    const off = d.orders.length ? saturdaysOff(d.orders, state.skips, first, today) : [];
     const cur = summarize(d, p.from, p.to);
     const beforeOrders = comparison(d.orders, p.prevFrom, p.prevTo, first);
     const prev = beforeOrders && summarize(d, p.prevFrom, p.prevTo);
@@ -376,13 +385,13 @@ export function createSalesView({ authFetch, apiBase }) {
         ${kpi('Repeat customers', cur.customers ? `${Math.round((cur.repeat / cur.customers) * 100)}%` : '–', `${cur.repeat} of ${cur.customers} prepaid twice or more`)}
         ${kpi('Assumed cash at market', dollars(cash.reduce((n, o) => n + o.cents, 0)), `${cash.length} preorder${cash.length === 1 ? '' : 's'}, not in any total`)}
       </div>
-      ${glanceHtml(glance(d.orders, today), state.range)}
+      ${p.month && d.orders.length ? monthHtml(d, p, { skips: state.skips, off, firstSale: first, today }) : glanceHtml(glance(d.orders, today), state.range, off)}
       <div class="tr-grid">
         <section class="tr-card tr-card--wide" aria-labelledby="sl-weekly">
           <div class="sl-chart-head"><h3 id="sl-weekly">Sales by ${b.byMonth ? 'month' : 'market week'}</h3>
-            <div class="sl-legend">${CHANNELS.filter(c => c.key !== 'special' || b.list.some(x => x.special)).map(c => `<span><i class="${c.cls}"></i>${c.label}</span>`).join('')}<span><span class="tr-key sl-key"></span>Average sale</span><span><span class="sl-key-trend"></span>Trend</span></div></div>
+            <div class="sl-legend">${CHANNELS.filter(c => !['special', 'link'].includes(c.key) || b.list.some(x => x[c.key])).map(c => `<span><i class="${c.cls}"></i>${c.label}</span>`).join('')}<span><span class="tr-key sl-key"></span>Average sale</span><span><span class="sl-key-trend"></span>Trend</span></div></div>
           ${p.context ? '<p class="tr-note">The 12 weeks around this period, for context.</p>' : ''}
-          ${chartHtml(b, stats)}
+          ${chartHtml(b, stats, off)}
         </section>
         ${breakdownHtml(d, p, now)}
       </div>
@@ -390,8 +399,8 @@ export function createSalesView({ authFetch, apiBase }) {
         ${whyHtml(now, before, p.vs)}
         ${limitHtml(d)}
       </div>
-      ${periodTableHtml(stats, b, measure(within(d.orders, p.chartFrom, p.chartTo)))}`,
-      quarters: () => `${quartersHtml(byQuarter(d.orders, today))}${yearsHtml(years, today)}`,
+      ${periodTableHtml(stats, b, measure(within(d.orders, p.chartFrom, p.chartTo)), off, p)}`,
+      quarters: () => `${quartersHtml(byQuarter(d.orders, today), off)}${yearsHtml(years, today)}`,
       products: () => `
       ${overlayHtml(overlayChoices(choice, state.picks), overlay, state)}
       <div class="tr-grid">
@@ -409,7 +418,7 @@ export function createSalesView({ authFetch, apiBase }) {
       <div class="tr-grid">
         <section class="tr-card" aria-labelledby="sl-pay">
           <h3 id="sl-pay">Prepaid online</h3>
-          <div><strong class="sl-limit__num">${dollars(cur.prepaid)}</strong> <span class="cc-muted">${cur.gross ? ((cur.prepaid / cur.gross) * 100).toFixed(1) : 0}% of net sales${cur.byChannel.special ? `, including ${dollars(cur.byChannel.special)} for special markets` : ''}</span></div>
+          <div><strong class="sl-limit__num">${dollars(cur.prepaid)}</strong> <span class="cc-muted">${cur.gross ? ((cur.prepaid / cur.gross) * 100).toFixed(1) : 0}% of net sales${cur.byChannel.special ? `, including ${dollars(cur.byChannel.special)} for special markets` : ''}${cur.byChannel.link ? `, ${dollars(cur.byChannel.link)} through payment links` : ''}</span></div>
           <table class="tr-table">
             <thead><tr><th scope="col">Product</th><th scope="col" class="num">Prepaid</th><th scope="col" class="num">Sales</th></tr></thead>
             <tbody>${preProducts.map(x => `<tr><td>${escapeHtml(x.name)}</td><td class="num">${x.preQty}</td><td class="num">${dollars(x.preCents)}</td></tr>`).join('') || '<tr><td colspan="3">No prepaid orders in this period.</td></tr>'}</tbody>
@@ -430,7 +439,9 @@ export function createSalesView({ authFetch, apiBase }) {
     const focused = body.contains(document.activeElement) ? document.activeElement.dataset.slAct : null;
     $('sl-sub').textContent = state.view === 'quarters' ? 'All quarters and years' : p.label;
     body.innerHTML = `
+      ${d.orders.length ? monthPicker({ year: state.monthYear, selected: p.month, firstSale: first, today }) : ''}
       ${viewNav(state.view)}
+      ${state.view === 'quarters' ? '' : offNotice(off, p, state.skipsFailed)}
       ${views[state.view]()}
       <p class="tr-note">Updated ${escapeHtml(new Date(d.updatedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }))}. All sales come from Square, on the day they were charged (Central time). Assumed cash is preorders that weren't prepaid and couldn't be matched to a Square sale. Some may have been paid by card or never picked up.</p>`;
 
@@ -471,14 +482,47 @@ export function createSalesView({ authFetch, apiBase }) {
     return { from: ALL_TIME_FROM, to: todayCentral() };
   }
 
+  function setRange(range) {
+    state.range = range;
+    if (range === 'month') state.monthYear = todayCentral().slice(0, 4);
+  }
+
+  // Skip dates only label the sales, so a failure here never blocks the tab.
+  async function fetchSkips() {
+    try {
+      const res = await authFetch(`${apiBase}/api/admin/skip-dates`);
+      if (!res.ok) return null;
+      const { skipDates } = await res.json();
+      return new Map((skipDates || []).map(s => [s.date, s.reason || '']));
+    } catch {
+      return null;
+    }
+  }
+
   function act(action) {
     const at = action.indexOf(':');
     const kind = at < 0 ? action : action.slice(0, at);
     const value = action.slice(at + 1);
     if (kind === 'range') {
-      state.range = value;
+      setRange(value);
       load({ rangeChange: true });
       return;
+    }
+    if (kind === 'year' || kind === 'month') {
+      const today = todayCentral();
+      const { month } = periodsFor(state.range, today);
+      state.monthYear = value.slice(0, 4);
+      if (kind === 'month' || month) {
+        // A new year keeps the month, moved to the nearest one with sales.
+        const first = firstSaleDate(state.data.orders).slice(0, 7);
+        let ym = kind === 'month' ? value : `${value}${month.slice(4)}`;
+        if (ym > today.slice(0, 7)) ym = today.slice(0, 7);
+        if (ym < first) ym = first;
+        state.range = ym === today.slice(0, 7) ? 'month' : `m:${ym}`;
+        if (kind === 'month' && state.view === 'quarters') state.view = 'overview'; // quarters don't follow the period
+        load({ rangeChange: true });
+        return;
+      }
     }
     if (kind === 'view' && VIEWS.some(([key]) => key === value)) state.view = value;
     if (kind === 'measure') state.measure = value;
@@ -512,6 +556,7 @@ export function createSalesView({ authFetch, apiBase }) {
         render();
         return;
       }
+      const skipsLoading = fetchSkips();
       let res;
       try {
         res = await authFetch(`${apiBase}/api/admin/sales?from=${w.from}&to=${w.to}${refresh ? '&refresh=1' : ''}`);
@@ -519,6 +564,7 @@ export function createSalesView({ authFetch, apiBase }) {
         throw e instanceof TypeError ? new Error('Couldn’t reach the server. Check your connection, then refresh.') : e;
       }
       const data = await res.json().catch(() => ({}));
+      const skips = await skipsLoading;
       if (mine !== latest) return;
       if (res.status === 404) {
         state.data = { connected: false, notDeployed: true };
@@ -526,6 +572,8 @@ export function createSalesView({ authFetch, apiBase }) {
         throw new Error(data.message || 'Could not load sales.');
       } else {
         state.data = data;
+        state.skips = skips || state.skips;
+        state.skipsFailed = !skips;
         state.fetched = data.connected ? { ...w, at: Date.now() } : null;
       }
       render();
@@ -544,7 +592,7 @@ export function createSalesView({ authFetch, apiBase }) {
     panel.addEventListener('click', (e) => {
       const range = e.target.closest('[data-sl-range]');
       if (range && range.dataset.slRange !== state.range) {
-        state.range = range.dataset.slRange;
+        setRange(range.dataset.slRange);
         load({ rangeChange: true });
         return;
       }
