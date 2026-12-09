@@ -435,12 +435,13 @@
     .sl-pre { background: var(--color-sage); }
     .sl-walk { background: var(--color-wheat); }
     .sl-special { background: #8A5D08; }
+    .sl-paylink { background: #3B6FB6; }
     .sl-chart { display: flex; gap: 8px; }
     .sl-axis { display: flex; flex-direction: column; justify-content: space-between; height: 200px; margin-top: -6px; margin-bottom: 18px; font-size: 10px; font-weight: 600; color: var(--text-secondary); text-align: right; }
     .sl-plot { flex: 1; min-width: 0; }
     .sl-bars { display: flex; align-items: flex-end; gap: 4px; height: 200px; border-bottom: 1.5px solid var(--text-secondary); background: linear-gradient(to bottom, var(--color-oat) 1px, transparent 1px) 0 0 / 100% 50px; }
     .sl-bar { flex: 1; max-width: 40px; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; }
-    .sl-bar span:first-child { border-radius: 3px 3px 0 0; }
+    .sl-bar span:first-child, .sl-bar__off + span { border-radius: 3px 3px 0 0; }
     .sl-xlabels { display: flex; gap: 4px; padding-top: 4px; }
     .sl-xlabels span { flex: 1; max-width: 40px; font-size: 10px; font-weight: 600; color: var(--text-secondary); white-space: nowrap; overflow: visible; }
     .sl-limit__num { font-family: var(--font-heading); font-size: 2rem; color: var(--color-sage); }
@@ -452,6 +453,16 @@
     .sl-views { display: flex; gap: 4px; margin-bottom: var(--space-4); overflow-x: auto; border-bottom: 1.5px solid var(--border-color); }
     .sl-views button { flex: none; min-height: 44px; padding: 0 14px; border: none; border-bottom: 3px solid transparent; background: none; color: var(--text-secondary); font: inherit; font-size: var(--text-sm); font-weight: var(--weight-bold); cursor: pointer; }
     .sl-views button[aria-pressed="true"] { border-bottom-color: var(--color-sage); color: var(--text-primary); }
+    .sl-months { display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--space-3); margin-bottom: var(--space-3); }
+    .sl-months__years { display: flex; gap: 6px; }
+    .sl-months__grid { display: grid; flex: 1 1 560px; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 6px; }
+    .sl-months__grid .sl-chip { justify-content: center; padding: 0; text-align: center; }
+    .sl-off { margin: 0 0 var(--space-4); font-size: var(--text-sm); }
+    .sl-off summary { min-height: 32px; font-weight: var(--weight-bold); cursor: pointer; }
+    .sl-off ul { margin: 0; padding-left: 20px; }
+    .sl-bar__off { font-size: 10px; font-weight: 600; text-align: center; color: var(--text-secondary); }
+    .tr-table .sl-day-note { text-align: right; color: var(--text-secondary); }
+    .tr-table .sl-day-note--skip { font-weight: var(--weight-semibold); color: var(--text-primary); }
     .sl-change { font-weight: var(--weight-semibold); color: var(--text-secondary); }
     .sl-change.tr-up { color: var(--color-success); }
     .sl-change.tr-down { color: var(--color-alert); }
@@ -546,6 +557,7 @@
     .tr-problem ol { margin: 0; padding-left: 20px; line-height: 1.6; }
     @media (max-width: 600px) {
       .tr-ring-label { display: none; }
+      .sl-months__grid { flex-basis: 100%; grid-template-columns: repeat(6, minmax(0, 1fr)); }
       .sl-qgroup { padding: 0 6px; }
       .sl-qbar__value { display: none; } /* no room; the table below has the numbers */
     }

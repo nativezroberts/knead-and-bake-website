@@ -23,6 +23,8 @@ export const shortDay = (ymd) => new Date(`${ymd}T12:00:00Z`).toLocaleDateString
 export const longDay = (ymd) => new Date(`${ymd}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 export const monthLabel = (ym) => new Date(`${ym}-15T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', year: '2-digit', timeZone: 'UTC' });
 
+export const monthName = (ym) => new Date(`${ym}-15T12:00:00Z`).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+
 export function dollars(cents, { compact = false } = {}) {
   const n = Math.round(Number(cents) || 0) / 100;
   if (compact && Math.abs(n) >= 10000) return `$${(n / 1000).toFixed(1)}k`;

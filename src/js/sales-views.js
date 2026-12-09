@@ -4,6 +4,7 @@
  */
 
 import { within, comparison, productTotals, productSeries, movers, quarterOf, marketDayRange } from './sales-periods.js';
+import { offCount } from './sales-months.js';
 import { escapeHtml, dollars, wholeDollars, signed, changeCell, longDay, shortDay } from './sales-format.js';
 
 export const YEAR_COLORS = ['#1B7A4B', '#B88516', '#A89F8D']; // newest first
@@ -18,23 +19,23 @@ export function viewNav(current) {
   return `<div class="sl-views" role="group" aria-label="Sales view">${VIEWS.map(([key, label]) => `<button type="button" data-sl-act="view:${key}" aria-pressed="${key === current}">${escapeHtml(label)}</button>`).join('')}</div>`;
 }
 
-export function glanceHtml(rows, current) {
+export function glanceHtml(rows, current, off) {
   return `
     <section class="tr-card tr-gap" aria-labelledby="sl-glance">
       <h3 id="sl-glance">At a glance</h3>
       <div class="sl-scroll" tabindex="0" role="region" aria-labelledby="sl-glance"><table class="tr-table sl-periods">
-        <thead><tr><th scope="col">Period</th><th scope="col" class="num">Net sales</th><th scope="col" class="num">Vs period before</th><th scope="col" class="num">Vs last year</th><th scope="col" class="num">Market days</th><th scope="col" class="num">Sales</th><th scope="col" class="num">Avg sale</th><th scope="col" class="num">Per market day</th></tr></thead>
+        <thead><tr><th scope="col">Period</th><th scope="col" class="num">Net sales</th><th scope="col" class="num">Vs period before</th><th scope="col" class="num">Vs last year</th><th scope="col" class="num">Market days</th><th scope="col" class="num">Saturdays off</th><th scope="col" class="num">Sales</th><th scope="col" class="num">Avg sale</th><th scope="col" class="num">Per market day</th></tr></thead>
         <tbody>${rows.map(({ range, p, now, before, lastYear }) => `
           <tr${range === current ? ' class="sl-current"' : ''}><th scope="row"><button type="button" class="sl-link" data-sl-act="range:${range}">${escapeHtml(p.name)}</button> <span class="cc-muted">${escapeHtml(p.title || (p.from === p.to ? shortDay(p.from) : `${shortDay(p.from)} to ${shortDay(p.to)}`))}</span></th>
             <td class="num"><strong>${dollars(now.net)}</strong></td><td class="num">${changeCell(now.net, before)}</td><td class="num">${changeCell(now.net, lastYear)}</td>
-            <td class="num">${now.marketDays}</td><td class="num">${now.sales.toLocaleString('en-US')}</td><td class="num">${now.sales ? dollars(now.average) : '–'}</td><td class="num">${now.marketDays ? wholeDollars(now.perMarketDay) : '–'}</td></tr>`).join('')}</tbody>
+            <td class="num">${now.marketDays}</td><td class="num">${offCount(off, p.from, p.to)}</td><td class="num">${now.sales.toLocaleString('en-US')}</td><td class="num">${now.sales ? dollars(now.average) : '–'}</td><td class="num">${now.marketDays ? wholeDollars(now.perMarketDay) : '–'}</td></tr>`).join('')}</tbody>
       </table></div>
       <p class="tr-note">Tap a period to see it in detail. Weeks run Sunday to Saturday. A period still in progress is compared with the same days of the one before.</p>
     </section>`;
 }
 
 // Bars grouped by quarter, one per year, so the same season sits side by side.
-export function quartersHtml(quarters) {
+export function quartersHtml(quarters, off) {
   if (!quarters.length) return '';
   const years = [...new Set(quarters.map(q => q.year))].slice(-3).reverse(); // newest first, like YEAR_COLORS
   const shown = quarters.filter(q => years.includes(q.year));
@@ -54,9 +55,9 @@ export function quartersHtml(quarters) {
         <div class="tr-legend">${years.slice().reverse().map(y => `<span><i class="sl-swatch" style="background:${YEAR_COLORS[years.indexOf(y)]}"></i>${y}</span>`).join('')}</div></div>
       <div class="sl-qchart">${[1, 2, 3, 4].map(q => `<div class="sl-qgroup"><div class="sl-qbars">${years.map((y, n) => n).reverse().map(n => bar(q, n)).join('')}</div><span class="sl-qlabel">Q${q}</span></div>`).join('')}</div>
       <div class="sl-scroll" tabindex="0" role="region" aria-labelledby="sl-quarters"><table class="tr-table sl-periods">
-        <thead><tr><th scope="col">Quarter</th><th scope="col" class="num">Market days</th><th scope="col" class="num">Sales</th><th scope="col" class="num">Net sales</th><th scope="col" class="num">Vs quarter before</th><th scope="col" class="num">Vs last year</th><th scope="col" class="num">Avg sale</th><th scope="col" class="num">Per market day</th><th scope="col" class="num">Per day vs quarter before</th><th scope="col" class="num">Per day vs last year</th></tr></thead>
+        <thead><tr><th scope="col">Quarter</th><th scope="col" class="num">Market days</th><th scope="col" class="num">Saturdays off</th><th scope="col" class="num">Sales</th><th scope="col" class="num">Net sales</th><th scope="col" class="num">Vs quarter before</th><th scope="col" class="num">Vs last year</th><th scope="col" class="num">Avg sale</th><th scope="col" class="num">Per market day</th><th scope="col" class="num">Per day vs quarter before</th><th scope="col" class="num">Per day vs last year</th></tr></thead>
         <tbody>${quarters.slice().reverse().map(q => `
-          <tr><th scope="row">${q.label}${q.done ? '' : ' <span class="cc-muted">so far</span>'}</th><td class="num">${q.marketDays}</td><td class="num">${q.sales.toLocaleString('en-US')}</td><td class="num"><strong>${dollars(q.net)}</strong></td>
+          <tr><th scope="row">${q.label}${q.done ? '' : ' <span class="cc-muted">so far</span>'}</th><td class="num">${q.marketDays}</td><td class="num">${offCount(off, q.from, q.to)}</td><td class="num">${q.sales.toLocaleString('en-US')}</td><td class="num"><strong>${dollars(q.net)}</strong></td>
             <td class="num">${changeCell(q.net, q.before?.net)}</td><td class="num">${changeCell(q.net, q.lastYear?.net)}</td><td class="num">${q.sales ? dollars(q.average) : '–'}</td><td class="num">${q.marketDays ? wholeDollars(q.perMarketDay) : '–'}</td>
             <td class="num">${q.marketDays ? changeCell(q.perMarketDay, q.before?.perMarketDay) : '–'}</td><td class="num">${q.marketDays ? changeCell(q.perMarketDay, q.lastYear?.perMarketDay) : '–'}</td></tr>`).join('')}</tbody>
       </table></div>
