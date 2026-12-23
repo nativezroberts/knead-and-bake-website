@@ -1086,6 +1086,8 @@ function setPreordersLoading(isLoading) {
   const loadingEl = $('preorders-loading');
   if (!loadingEl) return;
   loadingEl.classList.toggle('hidden', !isLoading);
+  // The summary is hidden while loading, so printing then would give an empty page.
+  $('preorders-print-btn').disabled = isLoading;
 }
 
 function renderPreorderAnalytics(summary) {
@@ -1156,7 +1158,7 @@ function renderPreorderOrders(summary) {
             <th>Items</th>
             <th>Pickup</th>
             <th>Notes</th>
-            <th>Actions</th>
+            <th><span class="no-print">Actions</span><span class="print-only">Payment</span></th>
           </tr>
         </thead>
         <tbody>
