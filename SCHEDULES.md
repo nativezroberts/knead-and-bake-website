@@ -8,6 +8,7 @@ Timezone reference: CDT = UTC−5 (standard), UTC−6 (daylight).
 | `knead-bake-friday-preview` | `0 23 ? * FRI *`  | Friday 7:00 PM CDT   | `scheduler`     | Email owner a preview of Saturday preorders  |
 | `knead-bake-saturday-morning` | `0 14 ? * SAT *` | Saturday 9:00 AM CDT | `scheduler`     | Email owner the final market-day order list  |
 | `knead-bake-inventory-reset`  | `1 14 ? * SAT *` | Saturday 9:01 AM CDT | `admin`         | Auto-reset inventory to weekly defaults      |
+| `knead-bake-special-market-closed` | every 5 minutes | - | `scheduler` | Email owner the printable order checklists 15-20 minutes after a special market closes (once) |
 
 ## Details
 

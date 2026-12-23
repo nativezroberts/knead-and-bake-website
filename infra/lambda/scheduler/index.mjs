@@ -4,16 +4,21 @@
  *   - Saturday at 7 AM Central: "Rise and shine" pickup reminder (each customer)
  *   - Saturday at 9 AM CDT (14:00 UTC): Saturday morning final list (owner)
  *   - Every day at 6:30 AM Central: day-of list for any special market picking up today (owner)
+ *   - Every 5 minutes: once a special market has closed, its order checklists (owner, sent once)
+ *
+ * The owner lists carry two printable PDFs (order-checklist.mjs).
  *
  * Triggered by EventBridge rules / EventBridge Scheduler (no HTTP gateway).
  * The customer reminder is invoked with { "type": "customer-reminder" }.
  * The special market list is invoked with { "type": "special-market-summary" }.
+ * The closed special market check is invoked with { "type": "special-market-closed" }.
  */
 
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import { SESClient, SendEmailCommand } from '@aws-sdk/client-ses';
+import { DynamoDBDocumentClient, DeleteCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { SESClient, SendEmailCommand, SendRawEmailCommand } from '@aws-sdk/client-ses';
 import { buildContactButtonsHtml, buildContactLinksText, isSpecialOrder } from './confirmation-text.mjs';
+import { buildRawEmail } from './raw-email.mjs';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const ses = new SESClient({});
@@ -63,6 +68,9 @@ export async function handler(event = {}) {
   if (event.type === 'special-market-summary') {
     return sendSpecialMarketSummaries();
   }
+  if (event.type === 'special-market-closed') {
+    return sendClosedSpecialMarketLists();
+  }
 
   const now = new Date();
   const dayOfWeek = now.getUTCDay();
@@ -94,19 +102,63 @@ export async function handler(event = {}) {
     ? `Friday Preview: Preorders for Saturday ${saturdayStr} (${summary.totals.orderCount} orders)`
     : `Market Day Preorders - Saturday ${saturdayStr} (${summary.totals.orderCount} orders)`;
 
+  const copy = regularCopy(summary, isFriday);
+  await sendOwnerEmail({
+    subject,
+    text: buildEmailText(summary, copy),
+    html: buildEmailHtml(summary, copy),
+    attachments: await buildChecklists(
+      { name: 'Saturday Market', pickupDate: saturdayStr, pickupLocation: 'Castell Street Market' },
+      summary,
+      { showPayment: true },
+    ),
+  });
+
+  console.log(`Email sent to ${OWNER_EMAIL} with subject: "${subject}"`);
+}
+
+// The two printable checklists, or [] if there are no orders. A PDF problem must never
+// stop the order email itself, so errors are logged and the email goes without them.
+async function buildChecklists(event, summary, { showPayment }) {
+  if (!summary.orders.length) return [];
+  try {
+    const { buildOverallPdf, buildPickupPdf } = await import('./order-checklist.mjs');
+    const input = { event, orders: summary.orders, showPayment };
+    const base = `${event.name} ${event.pickupDate}`.replace(/[^\w -]+/g, '').replace(/\s+/g, ' ').trim();
+    return [
+      { filename: `${base} - Overall Order Checklist.pdf`, content: await buildOverallPdf(input) },
+      { filename: `${base} - Market Pickup List.pdf`, content: await buildPickupPdf(input) },
+    ];
+  } catch (err) {
+    console.error('Checklist PDFs failed; sending the email without them:', err);
+    return [];
+  }
+}
+
+async function sendOwnerEmail({ subject, text, html, attachments = [] }) {
+  if (attachments.length) {
+    try {
+      await ses.send(new SendRawEmailCommand({
+        Source: FROM_EMAIL,
+        Destinations: [OWNER_EMAIL],
+        RawMessage: { Data: buildRawEmail({ from: FROM_EMAIL, to: OWNER_EMAIL, subject, text, html, attachments }) },
+      }));
+      return;
+    } catch (err) {
+      console.error('Email with PDFs failed; sending it without them:', err);
+    }
+  }
   await ses.send(new SendEmailCommand({
     Source: FROM_EMAIL,
     Destination: { ToAddresses: [OWNER_EMAIL] },
     Message: {
-      Subject: { Data: subject },
+      Subject: { Data: subject, Charset: 'UTF-8' },
       Body: {
-        Text: { Data: buildEmailText(summary, regularCopy(summary, isFriday)) },
-        Html: { Data: buildEmailHtml(summary, regularCopy(summary, isFriday)) },
+        Text: { Data: text, Charset: 'UTF-8' },
+        Html: { Data: html, Charset: 'UTF-8' },
       },
     },
   }));
-
-  console.log(`Email sent to ${OWNER_EMAIL} with subject: "${subject}"`);
 }
 
 async function queryOrdersByPickupDate(pickupDate) {
@@ -141,6 +193,7 @@ function buildDailySummary(orders, saturdayStr) {
         ? order.items
             .filter((item) => item && Number(item.qty || 0) > 0)
             .map((item) => ({
+              sku: String(item.sku || ''),
               name: String(item.name || '').trim(),
               qty: Math.round(Number(item.qty || 0)),
             }))
@@ -664,7 +717,7 @@ async function sendCustomerReminders() {
 
 // ── Special market day-of list (owner) ──
 
-async function querySpecialMarketsForDate(pickupDate) {
+async function querySpecialMarkets() {
   if (!CONFIG_TABLE) throw new Error('CONFIG_TABLE environment variable is not configured.');
   const events = [];
   let ExclusiveStartKey;
@@ -679,7 +732,15 @@ async function querySpecialMarketsForDate(pickupDate) {
     events.push(...(result.Items || []));
     ExclusiveStartKey = result.LastEvaluatedKey;
   } while (ExclusiveStartKey);
-  return events.filter((ev) => ev && ev.id && ev.pickupDate === pickupDate);
+  return events.filter((ev) => ev && ev.id);
+}
+
+// Paid orders only; abandoned checkouts (PENDING_PAYMENT) never reach the lists.
+function paidSpecialOrders(ev, orders) {
+  return orders.filter((order) =>
+    order.specialMarketId === ev.id
+    && String(order.paymentStatus || '').toUpperCase() === 'PAID'
+    && !INACTIVE_STATUSES.has(String(order.status || 'NEW').toUpperCase()));
 }
 
 function specialCopy(ev, summary) {
@@ -696,7 +757,7 @@ function specialCopy(ev, summary) {
 
 async function sendSpecialMarketSummaries(now = new Date()) {
   const today = getMarketDateYmd(now);
-  const events = await querySpecialMarketsForDate(today);
+  const events = (await querySpecialMarkets()).filter((ev) => ev.pickupDate === today);
   if (!events.length) {
     console.log(`No special markets picking up on ${today}.`);
     return { sent: 0 };
@@ -705,28 +766,104 @@ async function sendSpecialMarketSummaries(now = new Date()) {
   const dayOrders = await queryOrdersByPickupDate(today);
   let sent = 0;
   for (const ev of events) {
-    // Paid orders only; abandoned checkouts (PENDING_PAYMENT) never reach the list.
-    const orders = dayOrders.filter((order) =>
-      order.specialMarketId === ev.id
-      && String(order.paymentStatus || '').toUpperCase() === 'PAID'
-      && !INACTIVE_STATUSES.has(String(order.status || 'NEW').toUpperCase()));
-    const summary = buildDailySummary(orders, today);
+    const summary = buildDailySummary(paidSpecialOrders(ev, dayOrders), today);
     const copy = specialCopy(ev, summary);
     const subject = `${ev.name} Day-Of List - ${today} (${summary.totals.orderCount} orders)`;
 
-    await ses.send(new SendEmailCommand({
-      Source: FROM_EMAIL,
-      Destination: { ToAddresses: [OWNER_EMAIL] },
-      Message: {
-        Subject: { Data: subject },
-        Body: {
-          Text: { Data: buildEmailText(summary, copy) },
-          Html: { Data: buildEmailHtml(summary, copy) },
-        },
-      },
-    }));
+    await sendOwnerEmail({
+      subject,
+      text: buildEmailText(summary, copy),
+      html: buildEmailHtml(summary, copy),
+      attachments: await buildChecklists(ev, summary, { showPayment: false }),
+    });
     sent += 1;
     console.log(`Email sent to ${OWNER_EMAIL} with subject: "${subject}"`);
+  }
+  return { sent };
+}
+
+// ── Special market closed: printable order checklists (owner) ──
+
+// Wait this long after closing so card payments started at the last minute are included.
+const CLOSE_GRACE_MS = 15 * 60 * 1000;
+// A claim this old without sentAt means the Lambda died mid-send (its timeout is 60s), so retry.
+const STALE_CLAIM_MS = 10 * 60 * 1000;
+
+function closedCopy(ev, summary) {
+  const when = [formatLongDate(summary.marketDate), ev.pickupWindow].filter(Boolean).join(', ');
+  const where = ev.pickupLocation ? ` at ${ev.pickupLocation}` : '';
+  return {
+    iconEntity: '&#9733;',
+    textHeader: `Knead & Bake TX - ${ev.name} Is Closed\nPickup ${when}${where}`,
+    badgeText: 'Special Market · Closed',
+    heading: `${ev.name}: Final Orders`,
+    intro: `Ordering has closed. Pickup ${when}${where}. Every order here is paid.`,
+    footer: summary.orders.length
+      ? 'Two PDFs are attached to print: the overall order checklist and the market pickup list. A fresh copy comes with the day-of email.'
+      : 'No paid orders came in for this market.',
+  };
+}
+
+// One marker per event and closing time, so the list goes out once. Extending the
+// deadline changes closesAt and earns a new email. Kept as its own item because
+// saving an event in the admin replaces the whole event record.
+const closedMarkerKey = (ev) => ({ type: 'SPECIAL_CLOSED_EMAIL', id: `${ev.id}#${ev.closesAt}` });
+
+async function claimClosedEmail(ev, now) {
+  try {
+    await ddb.send(new PutCommand({
+      TableName: CONFIG_TABLE,
+      Item: { ...closedMarkerKey(ev), claimedAt: now.getTime() },
+      ConditionExpression: 'attribute_not_exists(#id) OR (attribute_not_exists(sentAt) AND claimedAt < :stale)',
+      ExpressionAttributeNames: { '#id': 'id' },
+      ExpressionAttributeValues: { ':stale': now.getTime() - STALE_CLAIM_MS },
+    }));
+    return true;
+  } catch (err) {
+    if (err.name === 'ConditionalCheckFailedException') return false;
+    throw err;
+  }
+}
+
+async function markClosedEmailSent(ev, now) {
+  await ddb.send(new PutCommand({
+    TableName: CONFIG_TABLE,
+    Item: { ...closedMarkerKey(ev), claimedAt: now.getTime(), sentAt: new Date().toISOString() },
+  }));
+}
+
+async function sendClosedSpecialMarketLists(now = new Date()) {
+  const today = getMarketDateYmd(now);
+  // Skipping past pickup dates keeps old events from being emailed.
+  const due = (await querySpecialMarkets()).filter((ev) =>
+    ev.status === 'PUBLISHED'
+    && ev.pickupDate >= today
+    && now.getTime() >= Date.parse(ev.closesAt) + CLOSE_GRACE_MS);
+
+  let sent = 0;
+  for (const ev of due) {
+    if (!(await claimClosedEmail(ev, now))) continue;
+    try {
+      const orders = paidSpecialOrders(ev, await queryOrdersByPickupDate(ev.pickupDate));
+      const summary = buildDailySummary(orders, ev.pickupDate);
+      const copy = closedCopy(ev, summary);
+      const count = summary.totals.orderCount;
+      await sendOwnerEmail({
+        subject: `${ev.name} closed: ${count} order${count === 1 ? '' : 's'} to print`,
+        text: buildEmailText(summary, copy),
+        html: buildEmailHtml(summary, copy),
+        attachments: await buildChecklists(ev, summary, { showPayment: false }),
+      });
+      sent += 1;
+      console.log(`Closed-market list sent for ${ev.id} (${count} orders)`);
+      // Already delivered: a failure here must not release the claim and resend right away.
+      await markClosedEmailSent(ev, now).catch((e) => console.error(`Could not mark ${ev.id} as sent:`, e));
+    } catch (err) {
+      // Release the claim so the next run tries again.
+      console.error(`Closed-market list failed for ${ev.id}:`, err);
+      await ddb.send(new DeleteCommand({ TableName: CONFIG_TABLE, Key: closedMarkerKey(ev) }))
+        .catch((e) => console.error('Failed to release closed-market claim:', e));
+    }
   }
   return { sent };
 }
