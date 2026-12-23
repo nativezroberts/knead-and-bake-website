@@ -14,6 +14,7 @@
  * The closed special market check is invoked with { "type": "special-market-closed" }.
  */
 
+import { readFile } from 'node:fs/promises';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, DeleteCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { SESClient, SendEmailCommand, SendRawEmailCommand } from '@aws-sdk/client-ses';
@@ -123,7 +124,8 @@ async function buildChecklists(event, summary, { showPayment }) {
   if (!summary.orders.length) return [];
   try {
     const { buildOverallPdf, buildPickupPdf } = await import('./order-checklist.mjs');
-    const input = { event, orders: summary.orders, showPayment };
+    const logo = await readFile(new URL('./logo.png', import.meta.url));
+    const input = { event, orders: summary.orders, showPayment, logo };
     const base = `${event.name} ${event.pickupDate}`.replace(/[^\w -]+/g, '').replace(/\s+/g, ' ').trim();
     return [
       { filename: `${base} - Overall Order Checklist.pdf`, content: await buildOverallPdf(input) },

@@ -1,21 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildOverallPdf, buildPickupPdf } from '../lambda/scheduler/order-checklist.mjs';
+import { readFileSync } from 'node:fs';
+import { buildOverallPdf, buildPickupPdf, buildPrintPdf } from '../lambda/scheduler/order-checklist.mjs';
 import { buildRawEmail } from '../lambda/scheduler/raw-email.mjs';
 
+const logo = readFileSync(new URL('../lambda/scheduler/logo.png', import.meta.url));
 const event = { name: 'Christmas Market', pickupDate: '2026-12-24' };
 const order = (over = {}) => ({
   name: 'Ana Ruiz', phone: '8305550100', notes: '', paymentStatus: 'PAID', totalCents: 2000,
   items: [{ sku: 'CL-001', name: 'Classic Plain Sourdough', qty: 2 }], ...over,
 });
-const isPdf = (buf) => buf.subarray(0, 5).toString() === '%PDF-' && buf.subarray(-6).toString().includes('%%EOF');
+const isPdf = (bytes, buf = Buffer.from(bytes)) => buf.subarray(0, 5).toString() === '%PDF-' && buf.subarray(-6).toString().includes('%%EOF');
 
 test('builds both PDFs, with and without payment labels', async () => {
   const orders = [order(), order({ name: 'Ben Cole', paymentStatus: 'UNPAID' })];
   for (const showPayment of [true, false]) {
-    assert.ok(isPdf(await buildOverallPdf({ event, orders, showPayment })));
-    assert.ok(isPdf(await buildPickupPdf({ event, orders, showPayment })));
+    assert.ok(isPdf(await buildOverallPdf({ event, orders, showPayment, logo })));
+    assert.ok(isPdf(await buildPickupPdf({ event, orders, showPayment, logo })));
   }
+});
+
+test('print PDF holds both lists and asks to print', async () => {
+  const pdf = Buffer.from(await buildPrintPdf({ event, orders: [order()], logo })).toString('latin1');
+  assert.match(pdf, /\/Count 3\b/); // bake page + packing page + pickup page
+  assert.match(pdf, /\/N \/Print/);
 });
 
 test('survives missing fields, emoji, long names and many items', async () => {
@@ -25,8 +33,8 @@ test('survives missing fields, emoji, long names and many items', async () => {
     order({ name: 'Zoë Őri 🎄', notes: 'Merry 🎅\n\nChristmas '.repeat(20), items }),
     order({ name: 'Maximiliana Featherstonehaugh-Worthington III' }),
   ];
-  assert.ok(isPdf(await buildOverallPdf({ event, orders, showPayment: true })));
-  assert.ok(isPdf(await buildPickupPdf({ event, orders, showPayment: true })));
+  assert.ok(isPdf(await buildOverallPdf({ event, orders, showPayment: true, logo })));
+  assert.ok(isPdf(await buildPickupPdf({ event, orders, showPayment: true, logo })));
 });
 
 test('raw email keeps the subject on one header and carries the attachment', () => {

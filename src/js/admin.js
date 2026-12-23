@@ -1296,7 +1296,6 @@ function refreshTextLink(orderId, paid) {
   const order = renderedOrdersById.get(orderId);
   const link = document.querySelector(`.btn--text-customer[data-order-id="${CSS.escape(orderId)}"]`);
   if (!order || !link) return;
-  order.paid = paid;
   const href = buildSmsHref(order.phone, buildConfirmationText(order, { paid }));
   if (href) link.href = href;
 }
@@ -1324,6 +1323,8 @@ async function handleTogglePayment(btn) {
     }
     // Update button state
     btn.dataset.paid = newPaid ? 'true' : 'false';
+    const order = renderedOrdersById.get(orderId);
+    if (order) order.paid = newPaid;
     refreshTextLink(orderId, newPaid);
     btn.textContent = newPaid ? 'Paid' : 'Mark Paid';
     btn.className = `btn ${newPaid ? 'btn--paid' : 'btn--mark-paid'}`;
@@ -1422,12 +1423,48 @@ function initPreordersTab() {
   refreshBtn.addEventListener('click', () => {
     loadPreorderSummary(weekSelect.value);
   });
-  printBtn.addEventListener('click', () => {
-    window.print();
-  });
+  printBtn.addEventListener('click', printWeeklyChecklists);
   emailBtn.addEventListener('click', sendPreorderSummaryEmail);
 
   preordersReady = true;
+}
+
+// Opens the order checklist PDF (bake list, packing cards, pickup list) in a new tab.
+async function openChecklistPdf(input) {
+  if (!input.orders.length) {
+    showToast('No orders to print yet.', 'error');
+    return;
+  }
+  // Open the tab during the click, or the browser blocks it as a pop-up.
+  const tab = window.open('', '_blank');
+  if (!tab) {
+    showToast('Allow pop-ups for this site, then click Print again.', 'error', 5000);
+    return;
+  }
+  tab.document.title = 'Order checklists';
+  tab.document.body.textContent = 'Building your PDF...';
+  try {
+    const { printChecklists } = await import('./checklist-pdf.js');
+    await printChecklists(tab, input);
+  } catch (e) {
+    console.error('Checklist PDF failed:', e);
+    tab.close();
+    showToast('Could not build the PDF. Please try again.', 'error', 5000);
+  }
+}
+
+function printWeeklyChecklists() {
+  const summary = preorderSummaryCache;
+  if (!summary) {
+    showToast('Load the preorders first, then print.', 'error');
+    return;
+  }
+  openChecklistPdf({
+    event: { name: 'Saturday Market', pickupDate: summary.weekEnd, pickupLocation: 'Castell Street Market' },
+    // `paid` follows the Mark Paid button, so toggles print without a refresh.
+    orders: (summary.orders || []).map(o => ({ ...o, paymentStatus: o.paid ? 'PAID' : 'UNPAID' })),
+    showPayment: true,
+  });
 }
 
 async function loadPreorderSummary(weekStartOverride = '') {
@@ -1444,6 +1481,7 @@ async function loadPreorderSummary(weekStartOverride = '') {
   setPreordersError('');
   setPreordersLoading(true);
   summaryEl.classList.add('hidden');
+  preorderSummaryCache = null; // never print a week that is no longer on screen
 
   try {
     const res = await authFetch(`${API_BASE}/api/admin/preorders/summary?weekStart=${encodeURIComponent(weekStart)}`);
@@ -2054,7 +2092,20 @@ async function loadSpecialOrders(id) {
   }
 }
 
+let smOrdersData = null; // event + orders on screen, for Print
+
+function printSpecialChecklists() {
+  if (!smOrdersData) return;
+  openChecklistPdf({
+    event: smOrdersData.specialMarket,
+    // Special markets are prepaid: only paid, active orders belong on the lists.
+    orders: smOrdersData.orders.filter(o => o.status !== 'CANCELLED' && o.paymentStatus === 'PAID'),
+    showPayment: false,
+  });
+}
+
 function renderSpecialOrders(id, data) {
+  smOrdersData = data;
   const ev = data.specialMarket;
   const money = c => `$${(Number(c || 0) / 100).toFixed(2)}`;
   const totalItems = data.totals.reduce((s, t) => s + t.qty, 0);
@@ -2157,7 +2208,7 @@ function initSpecialMarketsTab() {
     if (orders) { ordersEventId = orders.dataset.smOrders; loadSpecialOrders(ordersEventId); return; }
     const refresh = e.target.closest('[data-sm-refresh-orders]');
     if (refresh) { loadSpecialOrders(refresh.dataset.smRefreshOrders); return; }
-    if (e.target.closest('[data-sm-print]')) { window.print(); return; }
+    if (e.target.closest('[data-sm-print]')) { printSpecialChecklists(); return; }
     if (e.target.closest('[data-sm-close-orders]')) { $('sm-orders').classList.add('hidden'); return; }
     const reject = e.target.closest('[data-sm-reject]');
     if (reject) rejectSpecialOrder(reject.dataset.smReject, reject.dataset.smPaid === '1', ordersEventId);
