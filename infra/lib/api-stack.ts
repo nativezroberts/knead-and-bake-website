@@ -15,6 +15,7 @@ import * as events from 'aws-cdk-lib/aws-events';
 import * as eventsTargets from 'aws-cdk-lib/aws-events-targets';
 import * as scheduler from 'aws-cdk-lib/aws-scheduler';
 import { Construct } from 'constructs';
+import * as fs from 'fs';
 import * as path from 'path';
 
 interface ApiStackProps extends cdk.StackProps {
@@ -525,12 +526,16 @@ export class ApiStack extends cdk.Stack {
     //   Friday 7 PM CDT  = 23:00 UTC  → cron(0 23 ? * FRI *)
     //   Saturday 9 AM CDT = 14:00 UTC → cron(0 14 ? * SAT *)
     // (CDT = UTC-5, active during market season Mar–Nov)
+    // Fail the deploy, not the emails, if the Lambda's packages were not installed first.
+    if (!fs.existsSync(path.join(__dirname, '..', 'lambda', 'scheduler', 'node_modules', 'pdfkit'))) {
+      throw new Error('Run "npm ci" in infra/lambda/scheduler before synth or deploy.');
+    }
     const schedulerFn = new lambda.Function(this, 'SchedulerFunction', {
       functionName: 'knead-bake-scheduler',
       runtime: lambda.Runtime.NODEJS_22_X,
       handler: 'index.handler',
       code: lambda.Code.fromAsset(path.join(__dirname, '..', 'lambda', 'scheduler')),
-      memorySize: 128,
+      memorySize: 512, // renders the printable PDF checklists
       timeout: cdk.Duration.seconds(60),
       environment: {
         ORDERS_TABLE: ordersTable.tableName,
@@ -544,14 +549,15 @@ export class ApiStack extends cdk.Stack {
     });
 
     ordersTable.grantReadData(schedulerFn);
-    // Special market day-of list reads the special market events
+    // Special market lists read the events; the closed-market list also writes a sent marker
     configTable.grantReadData(schedulerFn);
+    configTable.grant(schedulerFn, 'dynamodb:PutItem', 'dynamodb:DeleteItem');
     // Customer reminder marks each order with reminderSentAt to prevent double-sends
     ordersTable.grant(schedulerFn, 'dynamodb:UpdateItem');
 
     schedulerFn.addToRolePolicy(new iam.PolicyStatement({
       effect: iam.Effect.ALLOW,
-      actions: ['ses:SendEmail'],
+      actions: ['ses:SendEmail', 'ses:SendRawEmail'],
       resources: [
         `arn:aws:ses:${this.region}:${this.account}:identity/kneadandbaketx.com`,
         `arn:aws:ses:${this.region}:${this.account}:identity/*@kneadandbaketx.com`,
@@ -609,6 +615,21 @@ export class ApiStack extends cdk.Stack {
         roleArn: reminderRole.roleArn,
         input: JSON.stringify({ type: 'special-market-summary' }),
         retryPolicy: { maximumRetryAttempts: 2 },
+      },
+    });
+
+    // Every 5 minutes: once a special market has closed, email Allyson its printable
+    // order checklists. The Lambda sends each one once and is a no-op otherwise.
+    new scheduler.CfnSchedule(this, 'SpecialMarketClosedSchedule', {
+      name: 'knead-bake-special-market-closed',
+      description: 'Email Allyson the printable order checklists after a special market closes',
+      scheduleExpression: 'rate(5 minutes)',
+      flexibleTimeWindow: { mode: 'OFF' },
+      target: {
+        arn: schedulerFn.functionArn,
+        roleArn: reminderRole.roleArn,
+        input: JSON.stringify({ type: 'special-market-closed' }),
+        retryPolicy: { maximumRetryAttempts: 0 },
       },
     });
 
