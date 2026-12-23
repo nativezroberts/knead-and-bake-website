@@ -786,6 +786,8 @@ async function sendSpecialMarketSummaries(now = new Date()) {
 
 // Wait this long after closing so card payments started at the last minute are included.
 const CLOSE_GRACE_MS = 15 * 60 * 1000;
+// A claim this old without sentAt means the Lambda died mid-send (its timeout is 60s), so retry.
+const STALE_CLAIM_MS = 10 * 60 * 1000;
 
 function closedCopy(ev, summary) {
   const when = [formatLongDate(summary.marketDate), ev.pickupWindow].filter(Boolean).join(', ');
@@ -811,15 +813,23 @@ async function claimClosedEmail(ev, now) {
   try {
     await ddb.send(new PutCommand({
       TableName: CONFIG_TABLE,
-      Item: { ...closedMarkerKey(ev), sentAt: now.toISOString() },
-      ConditionExpression: 'attribute_not_exists(#id)',
+      Item: { ...closedMarkerKey(ev), claimedAt: now.getTime() },
+      ConditionExpression: 'attribute_not_exists(#id) OR (attribute_not_exists(sentAt) AND claimedAt < :stale)',
       ExpressionAttributeNames: { '#id': 'id' },
+      ExpressionAttributeValues: { ':stale': now.getTime() - STALE_CLAIM_MS },
     }));
     return true;
   } catch (err) {
     if (err.name === 'ConditionalCheckFailedException') return false;
     throw err;
   }
+}
+
+async function markClosedEmailSent(ev, now) {
+  await ddb.send(new PutCommand({
+    TableName: CONFIG_TABLE,
+    Item: { ...closedMarkerKey(ev), claimedAt: now.getTime(), sentAt: new Date().toISOString() },
+  }));
 }
 
 async function sendClosedSpecialMarketLists(now = new Date()) {
@@ -846,6 +856,8 @@ async function sendClosedSpecialMarketLists(now = new Date()) {
       });
       sent += 1;
       console.log(`Closed-market list sent for ${ev.id} (${count} orders)`);
+      // Already delivered: a failure here must not release the claim and resend right away.
+      await markClosedEmailSent(ev, now).catch((e) => console.error(`Could not mark ${ev.id} as sent:`, e));
     } catch (err) {
       // Release the claim so the next run tries again.
       console.error(`Closed-market list failed for ${ev.id}:`, err);
