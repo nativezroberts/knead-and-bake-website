@@ -179,6 +179,17 @@ esbuild.buildSync({
 });
 console.log('  Bundled markdown.js with npm dependencies');
 
+// Printable order checklists: shared with the scheduler Lambda, plus pdfkit
+esbuild.buildSync({
+  entryPoints: [path.join(ROOT, 'src', 'js', 'checklist-pdf.js')],
+  bundle: true,
+  format: 'esm',
+  outfile: path.join(DIST, 'src', 'js', 'checklist-pdf.js'),
+  platform: 'browser',
+  allowOverwrite: true,
+});
+console.log('  Bundled checklist-pdf.js with pdfkit');
+
 // 12. Minify CSS and JS with esbuild
 
 function getFilesRecursive(dir, ext) {

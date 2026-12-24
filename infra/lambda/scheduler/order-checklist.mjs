@@ -1,18 +1,21 @@
 /**
- * Printable order checklists (PDF), attached to the owner emails.
+ * Printable order checklists (PDF). Attached to the owner emails, and opened by the
+ * admin Print buttons (bundled for the browser through src/js/checklist-pdf.js).
  *   buildOverallPdf: bake totals, then one packing card per customer
  *   buildPickupPdf:  at-the-table pickup list
+ *   buildPrintPdf:   both lists in one file, asking the viewer to print on open
  *
- * Both take { event, orders, showPayment } and return a Buffer.
+ * All take { event, orders, showPayment, logo } and return a Uint8Array.
  *   event:       { name, pickupDate, pickupWindow?, pickupLocation? }
  *   orders:      active orders from buildDailySummary
  *   showPayment: true for the Saturday market, where orders can be unpaid.
  *                Special markets are prepaid, so they skip the labels.
+ *   logo:        PNG bytes (Buffer or ArrayBuffer)
  */
-import fs from 'node:fs';
 import PDFDocument from 'pdfkit';
 
-const LOGO = fs.readFileSync(new URL('./logo.png', import.meta.url));
+// The browser must register fonts on this same copy of pdfkit (src/js/checklist-pdf.js).
+export { registerStdFonts } from 'pdfkit';
 
 const C = { ink: '#1F2420', muted: '#635F55', line: '#CFC8B8', green: '#105433', cran: '#8E2B3A', tint: '#F5F2EA', note: '#F5E6C0' };
 const M = 40;
@@ -48,29 +51,45 @@ function totalsOf(orders) {
   return bySku([...map.values()]);
 }
 
-function start({ event, title }) {
-  const doc = new PDFDocument({ size: 'LETTER', margin: 0, bufferPages: true, info: { Title: `${clean(event.name)} - ${title}`, Author: 'Knead & Bake TX' } });
-  const chunks = [];
-  doc.on('data', (c) => chunks.push(c));
-  const done = new Promise((res, rej) => { doc.on('end', () => res(Buffer.concat(chunks))); doc.on('error', rej); });
+function header(doc, { event, title, logo }) {
   const x = M + 62;
-  doc.image(LOGO, M, 32, { width: 52 });
+  doc.image(logo, M, 32, { width: 52 });
   doc.font('Helvetica-Bold').fontSize(10).fillColor(C.cran).text(clean(event.name).toUpperCase(), x, 34, { characterSpacing: 0.8 });
   doc.font('Times-Bold').fontSize(24).fillColor(C.green).text(title, x, 46);
   doc.font('Helvetica').fontSize(10.5).fillColor(C.ink)
     .text(['Pickup ' + longDate(event.pickupDate), clean(event.pickupWindow), clean(event.pickupLocation)].filter(Boolean).join('  ·  '), x, 73, { width: M + W - x, height: 24, ellipsis: true });
-  const finish = () => {
-    const { count: n } = doc.bufferedPageRange();
-    for (let i = 0; i < n; i++) {
-      doc.switchToPage(i);
-      doc.font('Helvetica').fontSize(8.5).fillColor(C.muted)
-        .text(`${clean(event.name)} · ${title}`, M, 762, { lineBreak: false })
-        .text(`Page ${i + 1} of ${n}`, M, 762, { width: W, align: 'right', lineBreak: false });
+}
+
+/** Renders the given lists into one PDF. Each list starts a new page with its own page numbers. */
+function render(lists, input, { title, print = false }) {
+  const doc = new PDFDocument({ size: 'LETTER', margin: 0, bufferPages: true, autoFirstPage: false, info: { Title: `${clean(input.event.name)} - ${title}`, Author: 'Knead & Bake TX' } });
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    doc.on('data', (c) => chunks.push(c));
+    doc.on('error', reject);
+    doc.on('end', () => {
+      const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+      let at = 0;
+      for (const c of chunks) { out.set(c, at); at += c.length; }
+      resolve(out);
+    });
+    for (const list of lists) {
+      const first = doc.bufferedPageRange().count;
+      doc.addPage();
+      header(doc, { ...input, title: list.title });
+      list.draw(doc, input);
+      const pages = doc.bufferedPageRange().count - first;
+      for (let i = 0; i < pages; i++) {
+        doc.switchToPage(first + i);
+        doc.font('Helvetica').fontSize(8.5).fillColor(C.muted)
+          .text(`${clean(input.event.name)} · ${list.title}`, M, 762, { lineBreak: false })
+          .text(`Page ${i + 1} of ${pages}`, M, 762, { width: W, align: 'right', lineBreak: false });
+      }
     }
+    // Standard "print when opened" action; viewers that ignore it just show the PDF.
+    if (print) doc._root.data.OpenAction = { Type: 'Action', S: 'Named', N: 'Print' };
     doc.end();
-    return done;
-  };
-  return { doc, finish };
+  });
 }
 
 const box = (doc, x, y, s) => doc.roundedRect(x, y, s, s, 2.5).lineWidth(1.3).strokeColor(C.ink).stroke();
@@ -120,8 +139,7 @@ function payLabel(doc, order, x, y) {
   doc.fillColor(paid ? C.green : '#FFFFFF').text(text, x + 6, y + 4, { lineBreak: false });
 }
 
-export function buildOverallPdf({ event, orders, showPayment = false }) {
-  const { doc, finish } = start({ event, title: 'Overall Order Checklist' });
+function drawOverall(doc, { orders, showPayment = false }) {
   const totals = totalsOf(orders);
   const unpaid = orders.filter((o) => !isPaid(o));
   let y = stats(doc, 102, [
@@ -180,11 +198,9 @@ export function buildOverallPdf({ event, orders, showPayment = false }) {
     });
     y += h + 9;
   }
-  return finish();
 }
 
-export function buildPickupPdf({ event, orders, showPayment = false }) {
-  const { doc, finish } = start({ event, title: 'Market Pickup List' });
+function drawPickup(doc, { orders, showPayment = false }) {
   const sorted = byAZ(orders);
   const unpaid = orders.filter((o) => !isPaid(o));
   const status = showPayment && unpaid.length ? `${unpaid.length} still need${unpaid.length === 1 ? 's' : ''} payment` : 'all paid';
@@ -218,5 +234,11 @@ export function buildPickupPdf({ event, orders, showPayment = false }) {
   });
   doc.font('Helvetica-Bold').fontSize(12).fillColor(C.ink).text(`Picked up: ______ of ${orders.length}`, M, y + 13, { lineBreak: false })
     .text('Not picked up: ______', M + 230, y + 13, { lineBreak: false });
-  return finish();
 }
+
+const OVERALL = { title: 'Overall Order Checklist', draw: drawOverall };
+const PICKUP = { title: 'Market Pickup List', draw: drawPickup };
+
+export const buildOverallPdf = (input) => render([OVERALL], input, { title: OVERALL.title });
+export const buildPickupPdf = (input) => render([PICKUP], input, { title: PICKUP.title });
+export const buildPrintPdf = (input) => render([OVERALL, PICKUP], input, { title: 'Order Checklists', print: true });
