@@ -68,23 +68,19 @@ function isPreorderOpen(saturdayDate) {
 }
 
 function formatMarketDate(date) {
-  return date.toLocaleDateString('en-US', {
+  // These Date objects hold Chicago calendar fields in the viewer's local timezone.
+  // Format the calendar key as UTC midnight to avoid shifting the displayed day.
+  return new Date(toYMD(date) + 'T00:00:00Z').toLocaleDateString('en-US', {
     weekday: 'long',
     year: 'numeric',
     month: 'long',
     day: 'numeric',
-    timeZone: MARKET_TIMEZONE,
+    timeZone: 'UTC',
   });
 }
 
 function formatCutoffDate(date) {
-  return date.toLocaleDateString('en-US', {
-    weekday: 'long',
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-    timeZone: MARKET_TIMEZONE,
-  }) + ' at 9:00 AM';
+  return formatMarketDate(date) + ' at 9:00 AM Central';
 }
 
 function getSkipReason(skipDates, dateStr) {
